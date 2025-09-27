@@ -36,7 +36,7 @@ fun GlobToolDisplay(
             }
 
             ToolHeaderDisplay(
-                icon = "馃攳",
+                icon = "GLOB",
                 toolName = "Glob",
                 subtitle = subtitle,
                 status = toolCall.status
@@ -47,9 +47,10 @@ fun GlobToolDisplay(
         if (showDetails && toolCall.result != null) {
             when (val result = toolCall.result) {
                 is ToolResult.Success -> {
-                    // 瑙ｆ瀽杈撳嚭涓烘枃浠跺垪琛?                    val fileList = result.output
-                        .split('\n')
-                        .filter { it.trim().isNotEmpty() }
+                    val fileList = result.output
+                        .lines()
+                        .map { it.trim() }
+                        .filter { it.isNotEmpty() }
 
                     SearchResultDisplay(
                         results = fileList,

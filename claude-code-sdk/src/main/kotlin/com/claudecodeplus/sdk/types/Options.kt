@@ -137,6 +137,12 @@ data class SetPermissionModeRequest(
 ) : ControlRequest
 
 @Serializable
+data class SetModelRequest(
+    override val subtype: String = "set_model",
+    val model: String? = null
+) : ControlRequest
+
+@Serializable
 data class HookCallbackRequest(
     override val subtype: String = "hook_callback",
     val callbackId: String,

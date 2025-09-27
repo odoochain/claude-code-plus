@@ -2,6 +2,7 @@ package com.claudecodeplus.session.models
 
 import com.claudecodeplus.ui.models.EnhancedMessage
 import com.claudecodeplus.ui.models.MessageRole
+import com.claudecodeplus.ui.models.MessageStatus
 import com.claudecodeplus.ui.models.AiModel
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.*
@@ -126,15 +127,37 @@ fun ClaudeSessionMessage.toEnhancedMessage(): EnhancedMessage? {
         )
     }
     
-    return EnhancedMessage(
-        id = uuid,
-        role = role,
-        content = textContent,
-        timestamp = parseTimestamp(timestamp),
-        model = model,
-        tokenUsage = tokenUsage,
-        toolCalls = toolCalls
-    )
+    val pieces = buildList {
+        if (textContent.isNotBlank()) {
+            add(com.claudecodeplus.ui.models.MessagePiece.Text(textContent))
+        }
+        toolCalls.forEach { toolCall ->
+            add(com.claudecodeplus.ui.models.MessagePiece.ToolCallPiece(toolCall))
+        }
+    }
+
+    val timestampValue = parseTimestamp(timestamp)
+    return when (role) {
+        MessageRole.USER -> EnhancedMessage.User(
+            id = uuid,
+            content = textContent,
+            timestamp = timestampValue,
+            model = model,
+            pieces = pieces,
+            tokenUsage = tokenUsage,
+            status = MessageStatus.COMPLETE
+        )
+        MessageRole.ASSISTANT -> EnhancedMessage.Assistant(
+            id = uuid,
+            content = textContent,
+            timestamp = timestampValue,
+            model = model,
+            pieces = pieces,
+            tokenUsage = tokenUsage,
+            status = MessageStatus.COMPLETE
+        )
+        MessageRole.SYSTEM, MessageRole.ERROR -> null
+    }
 }
 
 /**
@@ -142,62 +165,77 @@ fun ClaudeSessionMessage.toEnhancedMessage(): EnhancedMessage? {
  */
 private fun extractToolCallsFromContent(contentList: List<Map<*, *>>): List<com.claudecodeplus.ui.models.ToolCall> {
     val toolCalls = mutableListOf<com.claudecodeplus.ui.models.ToolCall>()
-    val toolResults = mutableMapOf<String, com.claudecodeplus.ui.models.ToolResult>()
-    
-    // 首先提取所有工具结果
+    val toolResults = mutableMapOf<String, Pair<com.claudecodeplus.ui.models.ToolResult, String>>()
+
     contentList.forEach { map ->
         if (map["type"] == "tool_result") {
-            val toolUseId = map["tool_use_id"] as? String ?: ""
+            val toolUseId = map["tool_use_id"] as? String ?: return@forEach
             val resultContent = map["content"] as? String ?: ""
             val isError = map["is_error"] as? Boolean ?: false
-            
             val result = if (isError) {
                 com.claudecodeplus.ui.models.ToolResult.Failure(resultContent)
             } else {
                 com.claudecodeplus.ui.models.ToolResult.Success(resultContent)
             }
-            
-            toolResults[toolUseId] = result
+            toolResults[toolUseId] = result to resultContent
         }
     }
-    
-    // 然后提取工具调用并关联结果
+
     contentList.forEach { map ->
         if (map["type"] == "tool_use") {
-            val toolId = map["id"] as? String ?: ""
+            val toolId = map["id"] as? String ?: return@forEach
             val toolName = map["name"] as? String ?: ""
-            val inputMap = map["input"] as? Map<*, *> ?: emptyMap<String, Any>()
-            
-            // 将输入参数转换为 Map<String, String>
-            val parameters = inputMap.mapKeys { (key, _) ->
-                key?.toString() ?: ""
-            }.mapValues { (_, value) ->
-                value?.toString() ?: ""
-            }
-            
-            // 查找对应的工具结果
-            val result = toolResults[toolId]
+            val inputMap = map["input"] as? Map<*, *> ?: emptyMap<String, Any?>()
+
+            val parameters = inputMap.mapKeys { (key, _) -> key?.toString() ?: "" }
+                .mapValues { (_, value) -> value?.toString() }
+
+            val (result, rawResultContent) = toolResults[toolId] ?: (null to null)
             val status = when (result) {
                 is com.claudecodeplus.ui.models.ToolResult.Success -> com.claudecodeplus.ui.models.ToolCallStatus.SUCCESS
                 is com.claudecodeplus.ui.models.ToolResult.Failure -> com.claudecodeplus.ui.models.ToolCallStatus.FAILED
-                else -> com.claudecodeplus.ui.models.ToolCallStatus.RUNNING
+                else -> com.claudecodeplus.ui.models.ToolCallStatus.SUCCESS
             }
-            
+
+            val resultEntry = rawResultContent?.let {
+                com.claudecodeplus.ui.models.ToolResultEntry(
+                    toolUseId = toolId,
+                    rawContent = JsonPrimitive(it),
+                    isError = result is com.claudecodeplus.ui.models.ToolResult.Failure
+                )
+            }
+
             val toolCall = com.claudecodeplus.ui.models.ToolCall(
                 id = toolId,
                 name = toolName,
+                toolType = inferUiToolType(toolName),
+                displayName = toolName,
+                rawInput = null,
                 parameters = parameters,
                 status = status,
                 result = result,
+                resultEntries = resultEntry?.let { listOf(it) } ?: emptyList(),
                 startTime = System.currentTimeMillis(),
                 endTime = if (result != null) System.currentTimeMillis() else null
             )
-            
+
             toolCalls.add(toolCall)
         }
     }
-    
+
     return toolCalls
+}
+
+private fun inferUiToolType(name: String): com.claudecodeplus.ui.models.ToolType {
+    return when {
+        name.equals("Read", ignoreCase = true) -> com.claudecodeplus.ui.models.ToolType.READ_FILE
+        name.equals("Write", ignoreCase = true) -> com.claudecodeplus.ui.models.ToolType.EDIT_FILE
+        name.equals("Edit", ignoreCase = true) || name.equals("MultiEdit", ignoreCase = true) -> com.claudecodeplus.ui.models.ToolType.EDIT_FILE
+        name.equals("Bash", ignoreCase = true) || name.equals("BashOutput", ignoreCase = true) || name.equals("KillShell", ignoreCase = true) -> com.claudecodeplus.ui.models.ToolType.RUN_COMMAND
+        name.equals("Glob", ignoreCase = true) || name.equals("Grep", ignoreCase = true) -> com.claudecodeplus.ui.models.ToolType.SEARCH_FILES
+        name.equals("WebFetch", ignoreCase = true) || name.equals("WebSearch", ignoreCase = true) -> com.claudecodeplus.ui.models.ToolType.WEB_SEARCH
+        else -> com.claudecodeplus.ui.models.ToolType.OTHER
+    }
 }
 
 /**

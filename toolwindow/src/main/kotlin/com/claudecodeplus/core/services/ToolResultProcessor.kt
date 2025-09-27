@@ -3,9 +3,12 @@ package com.claudecodeplus.core.services
 import com.claudecodeplus.core.logging.logD
 import com.claudecodeplus.core.logging.logE
 import com.claudecodeplus.ui.models.EnhancedMessage
+import com.claudecodeplus.ui.models.MessagePiece
 import com.claudecodeplus.ui.models.ToolCall
 import com.claudecodeplus.ui.models.ToolCallStatus
 import com.claudecodeplus.ui.models.ToolResult
+import com.claudecodeplus.ui.models.copy
+import com.claudecodeplus.ui.models.ToolResultEntry
 import kotlinx.serialization.json.*
 
 /**
@@ -96,34 +99,52 @@ class ToolResultProcessor {
         
         if (messageIndex >= 0) {
             val message = messages[messageIndex]
-            val updatedToolCalls = message.toolCalls.map { toolCall ->
-                if (toolCall.id == toolUseId) {
-                    val result = if (isError) {
-                        ToolResult.Failure(resultContent)
-                    } else {
-                        ToolResult.Success(resultContent)
+            val now = System.currentTimeMillis()
+            val entry = ToolResultEntry(
+                toolUseId = toolUseId,
+                rawContent = JsonPrimitive(resultContent),
+                isError = isError,
+                receivedAt = now
+            )
+            var updatedFound = false
+            val updatedPieces = buildList {
+                message.pieces.forEach { piece ->
+                    when (piece) {
+                        is MessagePiece.ToolCallPiece -> {
+                            if (piece.toolCall.id == toolUseId) {
+                                val updatedToolCall = piece.toolCall.copy(
+                                    status = if (isError) ToolCallStatus.FAILED else ToolCallStatus.SUCCESS,
+                                    result = if (isError) {
+                                        ToolResult.Failure(resultContent)
+                                    } else {
+                                        ToolResult.Success(resultContent)
+                                    },
+                                    resultEntries = piece.toolCall.resultEntries + entry,
+                                    endTime = now
+                                )
+                                updatedFound = true
+                                add(piece.copy(toolCall = updatedToolCall))
+                            } else {
+                                add(piece)
+                            }
+                        }
+                        else -> add(piece)
                     }
-                    toolCall.copy(
-                        status = if (isError) ToolCallStatus.FAILED else ToolCallStatus.SUCCESS,
-                        result = result,
-                        endTime = System.currentTimeMillis()
-                    )
-                } else {
-                    toolCall
                 }
             }
-            
+
+            if (!updatedFound) {
+                return messages
+            }
+
             val updatedMessage = message.copy(
-                toolCalls = updatedToolCalls,
-                timestamp = System.currentTimeMillis()
+                pieces = updatedPieces,
+                timestamp = now
             )
-            
-            // 更新消息列表
-            val updatedMessages = messages.toMutableList()
-            updatedMessages[messageIndex] = updatedMessage
-            
-    //             logD("工具调用结果已更新: toolId=$toolUseId, isError=$isError")
-            return updatedMessages
+
+            return messages.toMutableList().also { updatedList ->
+                updatedList[messageIndex] = updatedMessage
+            }
         } else {
     //             logD("未找到工具调用ID为 $toolUseId 的消息")
             return messages
@@ -155,23 +176,24 @@ class ToolResultProcessor {
         messages: List<EnhancedMessage>, 
         reason: String = "操作被中断"
     ): List<EnhancedMessage> {
+        val now = System.currentTimeMillis()
         return messages.map { message ->
-            if (message.toolCalls.any { it.status == ToolCallStatus.RUNNING }) {
-                val updatedToolCalls = message.toolCalls.map { toolCall ->
-                    if (toolCall.status == ToolCallStatus.RUNNING) {
-                        toolCall.copy(
+            var hasChange = false
+            val updatedPieces = message.pieces.map { piece ->
+                if (piece is MessagePiece.ToolCallPiece && piece.toolCall.status == ToolCallStatus.RUNNING) {
+                    hasChange = true
+                    piece.copy(
+                        toolCall = piece.toolCall.copy(
                             status = ToolCallStatus.FAILED,
                             result = ToolResult.Failure(reason),
-                            endTime = System.currentTimeMillis()
+                            endTime = now
                         )
-                    } else {
-                        toolCall
-                    }
+                    )
+                } else {
+                    piece
                 }
-                message.copy(toolCalls = updatedToolCalls)
-            } else {
-                message
             }
+            if (hasChange) message.copy(pieces = updatedPieces) else message
         }
     }
 }

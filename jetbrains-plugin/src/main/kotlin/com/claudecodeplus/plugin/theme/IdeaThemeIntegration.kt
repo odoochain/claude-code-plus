@@ -23,6 +23,7 @@ object IdeaThemeIntegration {
     /**
      * 获取当前 IDEA 主题配置
      */
+    @Suppress("DEPRECATION")
     fun getCurrentThemeConfig(): IdeaThemeConfig {
         val colorScheme = EditorColorsManager.getInstance().globalScheme
         val isDark = UIUtil.isUnderDarcula()

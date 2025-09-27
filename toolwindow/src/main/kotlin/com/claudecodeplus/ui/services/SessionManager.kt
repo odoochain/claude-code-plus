@@ -129,7 +129,7 @@ class SessionManager {
             // 停止正在进行的生成
             session.stopGenerating()
             
-            // 注意：文件追踪器现在由 UnifiedSessionService 管理，无需手动清理
+            // 注意：文件追踪器由 SessionService 统一管理，无需手动清理
             
             // 清理会话数据
             session.clearSession()

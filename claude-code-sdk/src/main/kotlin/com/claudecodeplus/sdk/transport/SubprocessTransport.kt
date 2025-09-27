@@ -302,6 +302,7 @@ class SubprocessTransport(
                 PermissionMode.ACCEPT_EDITS -> "acceptEdits"
                 PermissionMode.PLAN -> "plan"
                 PermissionMode.BYPASS_PERMISSIONS -> "bypassPermissions"
+                PermissionMode.SANDBOX_BASH -> "sandboxBashMode"
             }
             command.addAll(listOf("--permission-mode", permissionModeValue))
         }

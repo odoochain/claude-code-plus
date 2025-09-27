@@ -70,25 +70,39 @@ class ReadToolHandler : ToolClickHandler {
      * 解析 Read 工具调用参数
      */
     private fun parseReadToolCall(toolCall: ToolCall): ReadFileInfo? {
+        when (val data = toolCall.displayData) {
+            is com.claudecodeplus.ui.models.ToolDisplayData.FileRead -> {
+                val startLine = data.offset?.let { it + 1 }
+                return ReadFileInfo(
+                    filePath = data.filePath,
+                    startLine = startLine,
+                    lineCount = data.limit
+                )
+            }
+            is com.claudecodeplus.ui.models.ToolDisplayData.FileWrite -> {
+                return ReadFileInfo(filePath = data.filePath)
+            }
+            else -> {}
+        }
+
         return when {
             toolCall.parameters.containsKey("file_path") -> {
                 val filePath = toolCall.parameters["file_path"] as? String ?: return null
-                val offset = toolCall.parameters["offset"] as? Int
+                val offset = (toolCall.parameters["offset"] as? Int)?.let { it + 1 }
                 val limit = toolCall.parameters["limit"] as? Int
-                
+
                 ReadFileInfo(
                     filePath = filePath,
                     startLine = offset,
                     lineCount = limit
                 )
             }
-            
-            // 支持其他可能的参数格式
+
             toolCall.parameters.containsKey("path") -> {
                 val filePath = toolCall.parameters["path"] as? String ?: return null
                 ReadFileInfo(filePath = filePath)
             }
-            
+
             else -> null
         }
     }

@@ -106,7 +106,7 @@ fun TaskToolDisplay(
 
 private fun extractTaskTodos(
     taskTool: TaskToolUse,
-    parameters: Map<String, Any>
+    parameters: Map<String, Any?>
 ): List<TodoWriteToolUse.TodoItem> {
     convertAnyToTodos(parameters["todos"])?.let { return it }
     convertAnyToTodos(parameters["tasks"])?.let { return it }

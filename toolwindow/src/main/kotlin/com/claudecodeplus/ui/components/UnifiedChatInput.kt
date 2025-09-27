@@ -94,6 +94,7 @@ fun UnifiedChatInput(
     onStop: (() -> Unit)? = null,
     onImageSelected: (File) -> Unit = {},
     isGenerating: Boolean = false,
+    sendEnabled: Boolean = true,
     enabled: Boolean = true,
     selectedModel: AiModel = AiModel.OPUS,
     onModelChange: (AiModel) -> Unit = {},
@@ -191,10 +192,6 @@ fun UnifiedChatInput(
         Column(
             modifier = Modifier
                 .width(contentWidth)  // 使用计算出的内容宽度
-                .background(
-                    JewelTheme.globalColors.panelBackground,
-                    RoundedCornerShape(12.dp)  // 增大圆角，更现代
-                )
                 .border(
                     width = if (isFocused) 1.5.dp else 1.dp,  // 聚焦时稍微加粗边框
                     color = borderColor,
@@ -339,7 +336,7 @@ fun UnifiedChatInput(
                             }
                             // Enter 发送消息 (最低优先级)
                             keyEvent.key == Key.Enter && keyEvent.type == KeyEventType.KeyUp && !keyEvent.isShiftPressed && !keyEvent.isAltPressed -> {
-                                if (textFieldValue.text.isNotBlank() && !isGenerating) {
+                                if (textFieldValue.text.isNotBlank() && !isGenerating && sendEnabled) {
                                     onSend(textFieldValue.text)
                                     sessionObject?.clearInput()
                                 }
@@ -364,10 +361,11 @@ fun UnifiedChatInput(
             autoCleanupContexts = autoCleanupContexts,
             onAutoCleanupContextsChange = onAutoCleanupContextsChange,
             isGenerating = isGenerating,
+            sendEnabled = sendEnabled,
             hasInput = textFieldValue.text.isNotBlank(),
             onSend = {
                 // 发送按钮逻辑：只有在非生成状态下才能发送
-                if (textFieldValue.text.isNotBlank() && !isGenerating) {
+                if (textFieldValue.text.isNotBlank() && !isGenerating && sendEnabled) {
                     onSend(textFieldValue.text)
                     sessionObject?.clearInput()
                 }
@@ -500,6 +498,7 @@ private fun BottomToolbar(
     autoCleanupContexts: Boolean,
     onAutoCleanupContextsChange: (Boolean) -> Unit,
     isGenerating: Boolean,
+    sendEnabled: Boolean,
     hasInput: Boolean,
     onSend: () -> Unit,
     onStop: () -> Unit,
@@ -557,6 +556,7 @@ private fun BottomToolbar(
                     onImageSelected = onImageSelected,
                     hasInput = hasInput,
                     enabled = enabled,
+                    sendEnabled = sendEnabled,
                     currentModel = selectedModel,
                     messageHistory = messageHistory,
                     inputText = inputText,
@@ -732,5 +732,3 @@ private class UnifiedChatContextSearchService(
         }
     }
 }
-
-

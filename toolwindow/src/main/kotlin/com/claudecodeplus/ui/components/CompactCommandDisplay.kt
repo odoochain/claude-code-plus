@@ -28,6 +28,11 @@ enum class CompactCommandStatus {
     COMPLETED     // 压缩完成
 }
 
+data class CompactCommandInfo(
+    val status: CompactCommandStatus,
+    val outputText: String? = null
+)
+
 /**
  * 压缩命令展示组件
  * 用于显示 /compact 命令的执行状态
@@ -36,6 +41,7 @@ enum class CompactCommandStatus {
 fun CompactCommandDisplay(
     status: CompactCommandStatus,
     message: String = "",
+    outputText: String? = null,
     modifier: Modifier = Modifier
 ) {
     Box(
@@ -125,6 +131,18 @@ fun CompactCommandDisplay(
                 
                 // 完成状态的提示
                 if (status == CompactCommandStatus.COMPLETED) {
+                    val normalizedOutput = outputText?.trim()
+                    normalizedOutput
+                        ?.takeIf { it.isNotEmpty() && !it.equals("Compacted", ignoreCase = true) }
+                        ?.let { output ->
+                            Text(
+                                text = output,
+                                style = JewelTheme.defaultTextStyle.copy(
+                                    fontSize = 11.sp,
+                                    color = JewelTheme.globalColors.text.normal.copy(alpha = 0.65f)
+                                )
+                            )
+                        }
                     Text(
                         text = "💡 按 Ctrl+R 查看完整摘要",
                         style = JewelTheme.defaultTextStyle.copy(
@@ -152,26 +170,43 @@ fun CompactCommandDisplay(
 /**
  * 从消息内容中解析压缩命令状态
  */
-fun parseCompactCommandStatus(content: String): CompactCommandStatus? {
-    return when {
-        content.contains("<command-name>/compact</command-name>") -> {
-            when {
-                content.contains("<local-command-stdout>Compacted. ctrl+r to see full summary</local-command-stdout>") -> 
-                    CompactCommandStatus.COMPLETED
-                content.contains("<command-message>compact</command-message>") -> 
-                    CompactCommandStatus.PROCESSING
-                else -> 
-                    CompactCommandStatus.INITIATED
-            }
-        }
-        else -> null
+private val compactStdoutRegex = Regex(
+    "<local-command-stdout>(.*?)</local-command-stdout>",
+    setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL)
+)
+
+fun parseCompactCommandInfo(content: String): CompactCommandInfo? {
+    val stdoutMatch = compactStdoutRegex.find(content)
+    val stdoutText = stdoutMatch?.groupValues?.getOrNull(1)?.trim()
+    if (stdoutText != null && stdoutText.contains("compacted", ignoreCase = true)) {
+        return CompactCommandInfo(CompactCommandStatus.COMPLETED, stdoutText)
     }
+
+    if (content.contains("<command-name>/compact</command-name>", ignoreCase = true)) {
+        val status = if (content.contains("<command-message>compact</command-message>", ignoreCase = true)) {
+            CompactCommandStatus.PROCESSING
+        } else {
+            CompactCommandStatus.INITIATED
+        }
+        return CompactCommandInfo(status)
+    }
+
+    return null
 }
 
 /**
  * 判断消息是否是压缩命令相关消息
  */
 fun isCompactCommandMessage(content: String): Boolean {
-    return content.contains("<command-name>/compact</command-name>") ||
-           content.contains("Caveat:") && content.contains("local commands")
+    if (content.contains("<command-name>/compact</command-name>", ignoreCase = true)) {
+        return true
+    }
+    if (compactStdoutRegex.containsMatchIn(content)) {
+        val stdout = compactStdoutRegex.find(content)?.groupValues?.getOrNull(1)?.trim()
+        if (stdout != null && stdout.contains("compacted", ignoreCase = true)) {
+            return true
+        }
+    }
+    val lower = content.lowercase()
+    return lower.startsWith("caveat:") && lower.contains("local commands")
 }

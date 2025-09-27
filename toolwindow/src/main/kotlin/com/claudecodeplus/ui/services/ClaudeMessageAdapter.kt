@@ -75,20 +75,19 @@ class ClaudeMessageAdapter {
         val content = message.message?.content ?: ""
         val timestamp = parseTimestamp(message.timestamp) ?: System.currentTimeMillis()
 
-        return EnhancedMessage(
+        val pieces = if (content.isNotBlank()) {
+            listOf(MessagePiece.Text(content, timestamp))
+        } else {
+            emptyList()
+        }
+
+        return EnhancedMessage.User(
             id = message.uuid ?: "",
-            role = MessageRole.USER,
             content = content,
             timestamp = timestamp,
             contexts = emptyList(),
-            toolCalls = emptyList(), // 用户消息通常没有工具调用
-            model = null, // 用户消息没有模型信息
-            status = MessageStatus.COMPLETE,
-            isStreaming = false,
-            isError = false,
-            orderedElements = emptyList(),
-            tokenUsage = null, // 用户消息通常没有token统计
-            isCompactSummary = false
+            pieces = pieces,
+            status = MessageStatus.COMPLETE
         )
     }
 
@@ -115,20 +114,23 @@ class ClaudeMessageAdapter {
 
         // 提取工具调用（如果有）
         val toolCalls = extractToolCalls(messageContent)
+        val pieces = buildList {
+            if (content.isNotBlank()) {
+                add(MessagePiece.Text(content, timestamp))
+            }
+            toolCalls.forEach { toolCall ->
+                add(MessagePiece.ToolCallPiece(toolCall, toolCall.startTime))
+            }
+        }
 
-        return EnhancedMessage(
+        return EnhancedMessage.Assistant(
             id = message.uuid ?: "",
-            role = MessageRole.ASSISTANT,
             content = content,
             timestamp = timestamp,
-            toolCalls = toolCalls,
+            pieces = pieces,
             model = aiModel,
             status = MessageStatus.COMPLETE,
-            isStreaming = false,
-            isError = false,
-            orderedElements = emptyList(),
-            tokenUsage = tokenUsage,
-            isCompactSummary = false
+            tokenUsage = tokenUsage
         )
     }
 
@@ -193,12 +195,18 @@ class ClaudeMessageAdapter {
                         }
                     } ?: emptyMap()
 
-                    toolCalls.add(ToolCall(
-                        id = id,
-                        name = name,
-                        parameters = parameters,
-                        toolType = ToolType.OTHER // 使用默认工具类型
-                    ))
+                    toolCalls.add(
+                        ToolCall(
+                            id = id,
+                            name = name,
+                            toolType = inferUiToolType(name),
+                            displayName = name,
+                            rawInput = inputObject,
+                            parameters = parameters,
+                            status = ToolCallStatus.WAITING_RESULT,
+                            startTime = System.currentTimeMillis()
+                        )
+                    )
                 }
             }
 
@@ -253,3 +261,16 @@ class ClaudeMessageAdapter {
         }
     }
 }
+
+private fun inferUiToolType(name: String): ToolType {
+    return when {
+        name.equals("Read", ignoreCase = true) -> ToolType.READ_FILE
+        name.equals("Write", ignoreCase = true) -> ToolType.EDIT_FILE
+        name.equals("Edit", ignoreCase = true) || name.equals("MultiEdit", ignoreCase = true) -> ToolType.EDIT_FILE
+        name.equals("Bash", ignoreCase = true) || name.equals("BashOutput", ignoreCase = true) || name.equals("KillShell", ignoreCase = true) -> ToolType.RUN_COMMAND
+        name.equals("Glob", ignoreCase = true) || name.equals("Grep", ignoreCase = true) -> ToolType.SEARCH_FILES
+        name.equals("WebFetch", ignoreCase = true) || name.equals("WebSearch", ignoreCase = true) -> ToolType.WEB_SEARCH
+        else -> ToolType.OTHER
+    }
+}
+

@@ -13,10 +13,15 @@ import com.claudecodeplus.core.services.ProjectService
 import com.claudecodeplus.core.services.SessionService
 import com.claudecodeplus.core.services.ToolResultProcessor
 import com.claudecodeplus.ui.models.EnhancedMessage
+import com.claudecodeplus.ui.models.AiModel
+import com.claudecodeplus.ui.models.PermissionMode
 import com.claudecodeplus.ui.services.formatStringResource
 import com.claudecodeplus.ui.services.StringResources
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.*
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.jsonPrimitive
 
 /**
  * 聊天界面ViewModel
@@ -408,20 +413,52 @@ class ChatViewModel {
      * 切换模型
      */
     private fun changeModel(model: com.claudecodeplus.ui.models.AiModel) {
-        updateState { 
+        val currentSessionId = _uiState.value.sessionId
+        updateState {
             it.copy(selectedModel = model)
         }
-    //         logD("切换模型: ${model.displayName}")
+        if (!currentSessionId.isNullOrEmpty()) {
+            viewModelScope.launch {
+                kotlin.runCatching {
+                    val command = buildString {
+                        append("/model ")
+                        append(if (model == com.claudecodeplus.ui.models.AiModel.DEFAULT) "default" else model.cliName)
+                    }
+                    val result = sessionService.sendMessage(
+                        sessionId = currentSessionId,
+                        message = command,
+                        contexts = emptyList(),
+                        workingDirectory = _uiState.value.projectPath
+                    )
+                    if (result is com.claudecodeplus.core.types.Result.Failure) {
+                        throw result.error
+                    }
+                }.onFailure { error ->
+                    logE("切换模型失败", error)
+                    showError(formatStringResource(StringResources.OPERATION_FAILED, error.message ?: "切换模型失败"))
+                }
+            }
+        }
     }
-    
+
     /**
      * 切换权限模式
      */
     private fun changePermissionMode(mode: com.claudecodeplus.ui.models.PermissionMode) {
-        updateState { 
+        val currentSessionId = _uiState.value.sessionId
+        updateState {
             it.copy(selectedPermissionMode = mode)
         }
-    //         logD("切换权限模式: ${mode.name}")
+        if (!currentSessionId.isNullOrEmpty()) {
+            viewModelScope.launch {
+                kotlin.runCatching {
+                    com.claudecodeplus.ui.models.GlobalCliWrapper.setPermissionMode(currentSessionId, mode)
+                }.onFailure { error ->
+                    logE("切换权限模式失败", error)
+                    showError(formatStringResource(StringResources.OPERATION_FAILED, error.message ?: "切换权限模式失败"))
+                }
+            }
+        }
     }
     
     /**

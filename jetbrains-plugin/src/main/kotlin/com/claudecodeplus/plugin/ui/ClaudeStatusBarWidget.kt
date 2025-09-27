@@ -52,6 +52,7 @@ class ClaudeStatusBarWidget(private val project: Project) : StatusBarWidget {
             }
         }
         
+        @Suppress("DEPRECATION", "OVERRIDE_DEPRECATION")
         override fun getPopupStep(): ListPopup? {
             val group = createPopupActionGroup()
             val context = com.intellij.ide.DataManager.getInstance().getDataContext()
@@ -66,6 +67,7 @@ class ClaudeStatusBarWidget(private val project: Project) : StatusBarWidget {
                 )
         }
         
+        @Suppress("DEPRECATION", "OVERRIDE_DEPRECATION")
         override fun getClickConsumer(): Consumer<MouseEvent>? {
             return Consumer { event ->
                 // 左键点击显示弹出菜单

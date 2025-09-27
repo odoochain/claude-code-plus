@@ -27,11 +27,15 @@ import org.jetbrains.jewel.foundation.theme.JewelTheme
 import org.jetbrains.jewel.ui.component.Text
 
 /**
- * 搴曞眰鍙鐢ㄧ粍浠堕泦鍚? *
- * 杩欎簺缁勪欢鍙互琚涓伐鍏峰睍绀虹粍浠跺鐢紝閬靛惊DRY鍘熷垯銆? * 姣忎釜缁勪欢閮芥湁鏄庣‘鐨勮亴璐ｅ拰鎺ュ彛銆? */
+ * Shared reusable tool display components.
+ *
+ * These composables are used across multiple tool displays to avoid duplication
+ * and to keep styling consistent.
+ */
 
 /**
- * 宸ュ叿澶撮儴鏄剧ず缁勪欢锛堝彲澶嶇敤锛? * 鐢ㄤ簬鏄剧ず宸ュ叿鐨勫熀鏈俊鎭細鍥炬爣銆佸悕绉般€佸壇鏍囬銆佺姸鎬? */
+ * Generic tool header showing icon, name, subtitle and status.
+ */
 @Composable
 fun ToolHeaderDisplay(
     icon: String,
@@ -56,13 +60,13 @@ fun ToolHeaderDisplay(
         horizontalArrangement = Arrangement.spacedBy(8.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        // 宸ュ叿鍥炬爣
+        // Tool icon placeholder; we use plain text labels instead of emoji to avoid encoding issues
         Text(
             text = icon,
             style = JewelTheme.defaultTextStyle.copy(fontSize = 14.sp)
         )
 
-        // 宸ュ叿鍚嶇О鍜屽壇鏍囬
+        // Tool name and subtitle
         Column(
             modifier = Modifier.weight(1f)
         ) {
@@ -85,14 +89,14 @@ fun ToolHeaderDisplay(
             )
         }
 
-        // 鐘舵€佹寚绀哄櫒
-                Text(
+        // Status indicator text
+        Text(
             text = when (status) {
-                ToolCallStatus.PENDING -> "待处理"
-                ToolCallStatus.RUNNING -> "执行中"
-                ToolCallStatus.SUCCESS -> "已完成"
-                ToolCallStatus.FAILED -> "已失败"
-                ToolCallStatus.CANCELLED -> "已取消"
+                ToolCallStatus.PENDING -> "Pending"
+                ToolCallStatus.RUNNING, ToolCallStatus.WAITING_RESULT -> "Running"
+                ToolCallStatus.SUCCESS -> "Success"
+                ToolCallStatus.FAILED -> "Failed"
+                ToolCallStatus.CANCELLED -> "Cancelled"
             },
             style = JewelTheme.defaultTextStyle.copy(fontSize = 12.sp)
         )
@@ -100,7 +104,8 @@ fun ToolHeaderDisplay(
 }
 
 /**
- * 鏂囦欢鍐呭灞曠ず缁勪欢锛堝彲澶嶇敤锛? * Read/Write/Edit绛夋枃浠舵搷浣滃伐鍏峰彲浠ュ鐢? */
+ * Displays file content for read/write/edit-style tool outputs.
+ */
 @Composable
 fun FileContentDisplay(
     content: String,
@@ -112,10 +117,10 @@ fun FileContentDisplay(
         modifier = modifier,
         verticalArrangement = Arrangement.spacedBy(4.dp)
     ) {
-        // 鏂囦欢璺緞锛堝鏋滄彁渚涳級
+        // Optional file path header
         filePath?.let { path ->
             Text(
-                text = "馃搫 ${path.substringAfterLast('/')}",
+                text = "[File] ${path.substringAfterLast('/')}",
                 style = JewelTheme.defaultTextStyle.copy(
                     fontSize = 11.sp,
                     fontWeight = FontWeight.Medium,
@@ -124,7 +129,7 @@ fun FileContentDisplay(
             )
         }
 
-        // 鏂囦欢鍐呭
+        // File content body
         SelectionContainer {
             Text(
                 text = content,
@@ -132,7 +137,7 @@ fun FileContentDisplay(
                     fontSize = 11.sp,
                     fontFamily = FontFamily.Monospace,
                     color = JewelTheme.globalColors.text.normal.copy(alpha = 0.8f),
-                    lineHeight = 16.sp  // 澧炲姞琛岄珮閬垮厤閲嶅彔锛?45%鐨勫瓧浣撳ぇ灏忥級
+                    lineHeight = 16.sp  // Slightly larger line height improves readability (~1.45x)
                 ),
                 modifier = Modifier
                     .fillMaxWidth()
@@ -152,7 +157,8 @@ fun FileContentDisplay(
 }
 
 /**
- * 鎼滅储缁撴灉灞曠ず缁勪欢锛堝彲澶嶇敤锛? * Glob/Grep绛夋悳绱㈠伐鍏峰彲浠ュ鐢? */
+ * Search result list shared by Glob/Grep style tools.
+ */
 @Composable
 fun SearchResultDisplay(
     results: List<String>,
@@ -164,15 +170,21 @@ fun SearchResultDisplay(
         modifier = modifier,
         verticalArrangement = Arrangement.spacedBy(4.dp)
     ) {
-        // 鎼滅储缁熻
         val count = totalCount ?: results.size
         Text(
             text = buildString {
-                append("馃攳 ")
+                append("[Search] ")
                 if (searchTerm != null) {
-                    append("鎼滅储 \"$searchTerm\"锛?)
+                    append("Query \"")
+                    append(searchTerm)
+                    append("\" ")
                 }
-                append("鎵惧埌 $count 涓粨鏋?)
+                append("found ")
+                append(count)
+                append(" result")
+                if (count != 1) {
+                    append('s')
+                }
             },
             style = JewelTheme.defaultTextStyle.copy(
                 fontSize = 11.sp,
@@ -181,10 +193,9 @@ fun SearchResultDisplay(
             )
         )
 
-        // 缁撴灉鍒楄〃
         if (results.isEmpty()) {
             Text(
-                text = "鏈壘鍒板尮閰嶇粨鏋?,
+                text = "No matches found",
                 style = JewelTheme.defaultTextStyle.copy(
                     fontSize = 10.sp,
                     color = JewelTheme.globalColors.text.normal.copy(alpha = 0.6f)
@@ -212,7 +223,7 @@ fun SearchResultDisplay(
 
                 if (results.size > 20) {
                     Text(
-                        text = "... 杩樻湁 ${results.size - 20} 涓粨鏋?,
+                        text = "... plus ${results.size - 20} more",
                         style = JewelTheme.defaultTextStyle.copy(
                             fontSize = 9.sp,
                             color = JewelTheme.globalColors.text.normal.copy(alpha = 0.6f)
@@ -225,7 +236,8 @@ fun SearchResultDisplay(
 }
 
 /**
- * 缃戦〉鍐呭灞曠ず缁勪欢锛堝彲澶嶇敤锛? * WebFetch/WebSearch绛夌綉缁滃伐鍏峰彲浠ュ鐢? */
+ * Web content summary used by WebFetch/WebSearch tools.
+ */
 @Composable
 fun WebContentDisplay(
     content: String,
@@ -237,18 +249,20 @@ fun WebContentDisplay(
         modifier = modifier,
         verticalArrangement = Arrangement.spacedBy(4.dp)
     ) {
-        // URL鎴栨爣棰?        Row(
+        Row(
             horizontalArrangement = Arrangement.spacedBy(4.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             Text(
-                text = "馃寪",
+                text = "[Web]",
                 style = JewelTheme.defaultTextStyle.copy(fontSize = 12.sp)
             )
             Text(
                 text = title ?: url?.let {
-                    it.removePrefix("https://").removePrefix("http://").substringBefore("/")
-                } ?: "缃戦〉鍐呭",
+                    it.removePrefix("https://")
+                        .removePrefix("http://")
+                        .substringBefore("/")
+                } ?: "Web content",
                 style = JewelTheme.defaultTextStyle.copy(
                     fontSize = 11.sp,
                     fontWeight = FontWeight.Medium,
@@ -259,14 +273,13 @@ fun WebContentDisplay(
             )
         }
 
-        // 鍐呭鎽樿
         SelectionContainer {
             Text(
                 text = if (content.length > 300) content.take(297) + "..." else content,
                 style = JewelTheme.defaultTextStyle.copy(
                     fontSize = 10.sp,
                     color = JewelTheme.globalColors.text.normal.copy(alpha = 0.8f),
-                    lineHeight = 15.sp  // 澧炲姞琛岄珮閬垮厤閲嶅彔锛?50%鐨勫瓧浣撳ぇ灏忥級
+                    lineHeight = 15.sp
                 ),
                 modifier = Modifier
                     .heightIn(max = 80.dp)
@@ -274,9 +287,8 @@ fun WebContentDisplay(
             )
         }
 
-        // 鍐呭缁熻
         Text(
-            text = "鍐呭闀垮害: ${content.length} 瀛楃",
+            text = "Content length: ${content.length} chars",
             style = JewelTheme.defaultTextStyle.copy(
                 fontSize = 9.sp,
                 color = JewelTheme.globalColors.text.normal.copy(alpha = 0.5f)
@@ -286,7 +298,8 @@ fun WebContentDisplay(
 }
 
 /**
- * 宸紓灞曠ず缁勪欢锛堝彲澶嶇敤锛? * Edit/MultiEdit绛夌紪杈戝伐鍏峰彲浠ュ鐢? */
+ * Diff summary display shared by edit-style tools (Edit/MultiEdit).
+ */
 @Composable
 fun DiffDisplay(
     oldContent: String?,
@@ -299,20 +312,20 @@ fun DiffDisplay(
         modifier = modifier,
         verticalArrangement = Arrangement.spacedBy(4.dp)
     ) {
-        // 鏂囦欢淇℃伅
+        // File metadata summary
         Row(
             horizontalArrangement = Arrangement.spacedBy(4.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             Text(
-                text = "鉁忥笍",
+                text = "[Diff]",
                 style = JewelTheme.defaultTextStyle.copy(fontSize = 12.sp)
             )
             Text(
                 text = buildString {
-                    append(filePath?.substringAfterLast('/') ?: "鏂囦欢缂栬緫")
+                    append(filePath?.substringAfterLast('/') ?: "File edit")
                     if (changeCount != null) {
-                        append(" ($changeCount 澶勪慨鏀?")
+                        append(" ($changeCount changes)")
                     }
                 },
                 style = JewelTheme.defaultTextStyle.copy(
@@ -323,7 +336,7 @@ fun DiffDisplay(
             )
         }
 
-        // 宸紓鍐呭锛堢畝鍖栨樉绀猴級
+        // Diff body preview (trimmed for brevity)
         if (oldContent != null && newContent != null) {
             Column(
                 modifier = Modifier
@@ -332,7 +345,8 @@ fun DiffDisplay(
                     .padding(8.dp),
                 verticalArrangement = Arrangement.spacedBy(2.dp)
             ) {
-                // 鍒犻櫎鐨勫唴瀹?                if (oldContent.isNotEmpty()) {
+                // Removed content preview
+                if (oldContent.isNotEmpty()) {
                     Text(
                         text = "- ${oldContent.take(100)}${if (oldContent.length > 100) "..." else ""}",
                         style = JewelTheme.defaultTextStyle.copy(
@@ -343,7 +357,8 @@ fun DiffDisplay(
                     )
                 }
 
-                // 娣诲姞鐨勫唴瀹?                if (newContent.isNotEmpty()) {
+                // Added content preview
+                if (newContent.isNotEmpty()) {
                     Text(
                         text = "+ ${newContent.take(100)}${if (newContent.length > 100) "..." else ""}",
                         style = JewelTheme.defaultTextStyle.copy(
@@ -359,7 +374,8 @@ fun DiffDisplay(
 }
 
 /**
- * 缁堢杈撳嚭灞曠ず缁勪欢锛堝彲澶嶇敤锛? * Bash绛夊懡浠ゅ伐鍏峰彲浠ュ鐢? */
+ * Terminal output display shared by Bash-style tools.
+ */
 @Composable
 fun TerminalOutputDisplay(
     output: String,
@@ -371,21 +387,21 @@ fun TerminalOutputDisplay(
         modifier = modifier,
         verticalArrangement = Arrangement.spacedBy(4.dp)
     ) {
-        // 鍛戒护淇℃伅
+        // Command summary
         Row(
             horizontalArrangement = Arrangement.spacedBy(4.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             Text(
-                text = "馃捇",
+                text = "[Cmd]",
                 style = JewelTheme.defaultTextStyle.copy(fontSize = 12.sp)
             )
             Text(
                 text = buildString {
-                    append(command?.take(30) ?: "鍛戒护鎵ц")
+                    append(command?.take(30) ?: "Command")
                     if (command != null && command.length > 30) append("...")
                     if (exitCode != null) {
-                        append(" (閫€鍑虹爜: $exitCode)")
+                        append(" (exit code: $exitCode)")
                     }
                 },
                 style = JewelTheme.defaultTextStyle.copy(
@@ -396,7 +412,7 @@ fun TerminalOutputDisplay(
             )
         }
 
-        // 杈撳嚭鍐呭
+        // Output body
         SelectionContainer {
             Text(
                 text = output,
@@ -415,7 +431,7 @@ fun TerminalOutputDisplay(
 }
 
 /**
- * 閫氱敤宸ュ叿缁撴灉灞曠ず缁勪欢锛堝彲澶嶇敤锛? * 澶勭悊鍚勭ToolResult绫诲瀷
+ * Generic ToolResult renderer used as a safe fallback.
  */
 @Composable
 fun ToolResultDisplay(
@@ -439,7 +455,7 @@ fun ToolResultDisplay(
         }
         is ToolResult.Failure -> {
             Text(
-                text = "鉂?${result.error}",
+                text = "Error: ${result.error}",
                 style = JewelTheme.defaultTextStyle.copy(
                     fontSize = 11.sp,
                     color = Color(0xFFFF6B6B)
@@ -459,5 +475,3 @@ fun ToolResultDisplay(
         }
     }
 }
-
-

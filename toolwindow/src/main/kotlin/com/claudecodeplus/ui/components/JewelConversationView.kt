@@ -81,6 +81,9 @@ fun JewelConversationView(
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
                     messages.forEach { message ->
+                        if (message.content.isBlank() && message.orderedElements.isEmpty()) {
+                            return@forEach
+                        }
                         MessageBubble(message = message)
                     }
                 }
@@ -218,23 +221,20 @@ private fun MessageBubble(
             )
     ) {
         if (message.role == MessageRole.USER) {
-            // 用户消息 - 使用新的 UnifiedInputArea 的 DISPLAY 模式
-            UnifiedInputArea(
-                mode = InputAreaMode.DISPLAY,
-                message = message,
-                onContextClick = { uri ->
-                    // 处理上下文点击
-                    // Context clicked: $uri
-                    // TODO: 实现实际的点击处理逻辑
-                },
-                modifier = Modifier.fillMaxWidth()
-            )
+            if (message.orderedElements.isNotEmpty()) {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    RenderMessageElements(message)
+                }
+            } else if (message.content.isNotBlank()) {
+                UnifiedInputArea(
+                    mode = InputAreaMode.DISPLAY,
+                    message = message,
+                    onContextClick = { _ -> },
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
         } else {
-            // Assistant消息内容
-            Column(
-                verticalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                // 显示模型信息（如果有，且消息有内容）
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 if (message.content.isNotBlank() || message.orderedElements.isNotEmpty()) {
                     message.model?.let { model ->
                         if (model.displayName.isNotEmpty()) {
@@ -242,72 +242,50 @@ private fun MessageBubble(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(4.dp)
                             ) {
-                                Text(
-                                    text = "🤖"
-                                )
-                                Text(
-                                    text = model.displayName
-                                )
+                                Text(text = "🤖")
+                                Text(text = model.displayName)
                             }
                         }
                     }
                 }
-                
-                // 按 SDK 输出的时间顺序显示消息元素
-    logD("[JewelConversationView] 显示 AI消息 orderedElements: ${message.orderedElements.size} 个元素")
-
-                message.orderedElements.forEach { element ->
-                    when (element) {
-                        is MessageTimelineItem.ToolCallItem -> {
-                            SimpleToolCallDisplay(element.toolCall)
-                        }
-                        is MessageTimelineItem.ContentItem -> {
-                            if (element.content.isNotBlank()) {
-    logD("[JewelConversationView] 渲染文本内容: ${element.content.take(100)}")
-                                MarkdownRenderer(
-                                    markdown = element.content,
-                                    modifier = Modifier.fillMaxWidth()
-                                )
-                            }
-                        }
-                        is MessageTimelineItem.StatusItem -> {
-                            if (element.isStreaming) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
-                                ) {
-                                    Text(
-                                        text = "▌"
-                                    )
-                                    Text(
-                                        text = element.status
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
-                
-                // 流式状态指示器
-                if (message.isStreaming) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp)
-                    ) {
-                        Text(
-                            text = "▌"
-                        )
-                        Text(
-                            text = "正在生成..."
-                        )
-                    }
-                }
-                
-                // 时间戳
-                Text(
-                    text = SimpleDateFormat("HH:mm:ss", Locale.getDefault()).format(Date(message.timestamp))
-                )
+                RenderMessageElements(message)
             }
+        }
+    }
+}
+
+@Composable
+private fun RenderMessageElements(message: EnhancedMessage) {
+    logD("[JewelConversationView] 显示消息元素数量: ${message.orderedElements.size}")
+    message.orderedElements.forEach { element ->
+        when (element) {
+            is MessageTimelineItem.ToolCallItem -> SimpleToolCallDisplay(element.toolCall)
+            is MessageTimelineItem.ContentItem -> if (element.content.isNotBlank()) {
+    logD("[JewelConversationView] 渲染文本内容: ${element.content.take(100)}")
+                    MarkdownRenderer(
+                        markdown = element.content,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+            is MessageTimelineItem.StatusItem -> if (element.isStreaming) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Text(text = "▌")
+                    Text(text = element.status)
+                }
+            }
+        }
+    }
+
+    if (message.isStreaming) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            Text(text = "▌")
+            Text(text = "正在生成...")
         }
     }
 }
@@ -354,7 +332,7 @@ private fun SimpleToolCallDisplay(
                     text = "⏳"
                 )
             }
-            ToolCallStatus.RUNNING -> {
+            ToolCallStatus.RUNNING, ToolCallStatus.WAITING_RESULT -> {
                 Text(
                     text = "⚡"
                 )
@@ -399,8 +377,4 @@ private fun ChatHeader(
         )
     }
 }
-
-
-
-
 

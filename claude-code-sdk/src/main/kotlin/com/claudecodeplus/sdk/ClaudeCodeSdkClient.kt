@@ -105,10 +105,14 @@ class ClaudeCodeSdkClient(
             controlProtocol!!.startMessageProcessing(clientScope!!)
             logger.info("✅ 消息处理已启动")
 
-            // 跳过控制协议初始化 - Claude CLI不需要这个步骤
-            logger.info("✅ 跳过控制协议初始化（Claude CLI直接使用stream-json模式）")
-            serverInfo = mapOf("status" to "connected", "mode" to "stream-json")
-            logger.info("🎉 Claude SDK客户端连接成功!")
+            serverInfo = try {
+                val info = controlProtocol!!.waitForSystemInit()
+                logger.info("🎉 Claude SDK客户端连接成功! 初始化信息: $info")
+                info
+            } catch (e: Exception) {
+                logger.warning("⚠️ 等待系统初始化消息失败: ${e.message}")
+                mapOf("status" to "connected", "mode" to "stream-json")
+            }
             
             // Send initial prompt if provided
             prompt?.let { 
@@ -223,6 +227,34 @@ class ClaudeCodeSdkClient(
     suspend fun interrupt() {
         ensureConnected()
         controlProtocol!!.interrupt()
+    }
+
+    /**
+     * Dynamically adjust permission mode while connected.
+     */
+    suspend fun setPermissionMode(mode: PermissionMode) {
+        ensureConnected()
+        logger.info("🛡️ 设置权限模式: $mode")
+        controlProtocol!!.setPermissionMode(mode)
+        kotlin.runCatching {
+            serverInfo = controlProtocol!!.waitForSystemInit()
+        }.onFailure { error ->
+            logger.warning("⚠️ 等待权限模式更新初始化消息失败: ${error.message}")
+        }
+    }
+
+    /**
+     * Dynamically switch the active Claude model.
+     */
+    suspend fun setModel(model: String?) {
+        ensureConnected()
+        logger.info("🔄 切换模型为: ${model ?: "default"}")
+        controlProtocol!!.setModel(model)
+        kotlin.runCatching {
+            serverInfo = controlProtocol!!.waitForSystemInit()
+        }.onFailure { error ->
+            logger.warning("⚠️ 等待模型切换初始化消息失败: ${error.message}")
+        }
     }
     
     /**

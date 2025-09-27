@@ -1,11 +1,23 @@
-当你修改此文档时，必须修改 [CLAUDE.md](CLAUDE.md) 保证两个文件内容一致
-
 # Claude Code Plus 项目文档索引
 
 本文件提供项目内主要文档和配置文件的索引
 开发时自行阅读文档，基于文档完成工作
 你需要在我提出对应的修改要求时**自动更新**相关文档
 
+
+## 最新架构要点（2025-09 更新）
+
+- **强类型消息链路**：`SdkMessageConverter` 将 SDK 的 `SpecificToolUse` 映射为 `ToolDisplayData`，`ToolCall` 统一携带 `rawInput`、强类型参数与 `displayData`。
+- **消息分片模型**：`EnhancedMessage.pieces` 以 `MessagePiece` 记录文本、思考、工具调用与结果片段；`orderedElements` 与 `toolCalls` 均从 `pieces` 派生。
+- **工具结果累积**：引入 `ToolResultEntry` 支持分段结果归档，`ToolCallStatus` 新增 `WAITING_RESULT` 描述工具执行完毕但仍在等待输出的状态。
+- **消息角色分层**：`EnhancedMessage` 现为密封层，按 User/Assistant/System/Result/Error/Summary 子类建模，公共字段继续统一，角色特有数据（如 `rawInput`、`rawBlocks`、`subtype`）独立封装，`MessagePiece` 和 `ToolDisplayData` 维持片段化展示。
+- **展示层对齐**：`TypedToolCallDisplay`、`CompactToolCallDisplay` 等组件依据 `displayData` 渲染专用 UI；TodoWrite 仅展示看板，不再回显原始结果字符串。
+- **回退策略**：未知或自定义/MCP 工具保留 `rawInput` 与 JSON 结果，确保向后兼容并便于调试。
+- **系统消息同步**：`SdkMessageConverter` 在收到 `SystemMessage.init` 时同步会话的模型与权限模式，slash 指令（如 `/model`、`/compact`）的结果可即时反映到 UI。
+- **权限模式扩展**：UI 和 SDK 与 CLI 五种模式完全对齐，支持 `sandboxBashMode`，并可通过 `setPermissionMode()` 动态切换。
+- **生成状态收敛**：`ResultMessage` 与系统消息都会触发 `SessionObject` 清理 `isGenerating`，任何 CLI 控制指令完成后 UI 会自动结束 `Generating…`。
+- **工具卡片交互**：工具调用卡片使用彩色侧边栏与状态提示区分，TodoWrite/Task 默认展开且高度自适应，移除底部时间条；复制动作针对不同工具输出（如 TodoWrite 复制任务列表，Bash/Read 等复制最终结果），并保持备注仅在悬浮时通过 Tooltip 展示。
+- **模型/权限即时切换**：SDK 暴露 `ClaudeSDKClient.set_model()` 与 `set_permission_mode()`，通过控制协议向 CLI 发送指令；系统消息 `subtype=model_changed`/`permission_mode_changed` 返回后，可调用 `SessionObject.applyModelFromCli()` 和 `applyPermissionModeFromCli()` 同步 UI。
 
 
 ## 组件库
@@ -41,7 +53,7 @@ claude-code-sdk 是一个独立的 Kotlin 模块，提供与 Claude CLI 进行�
    - 主要客户端类，管理与 Claude 的所有交互
    - 支持连接管理、消息发送、响应接收
    - 提供简单查询和流式交互两种模式
-   - 关键方法：`connect()`, `query()`, `receiveResponse()`, `interrupt()`, `disconnect()`
+   - 关键方法：`connect()`, `query()`, `receiveResponse()`, `setPermissionMode()`, `setModel()`, `interrupt()`, `disconnect()`
 
 2. **SubprocessTransport** (`claude-code-sdk/src/main/kotlin/com/claudecodeplus/sdk/transport/SubprocessTransport.kt`)
    - 传输层实现，通过子进程与 Claude CLI 通信
@@ -97,14 +109,14 @@ client.receiveResponse().collect { message ->
 #### 4. 配置选项 (ClaudeCodeOptions)
 ```kotlin
 ClaudeCodeOptions(
-    model = "claude-3-5-sonnet",          // 模型选择
+    model = "claude-3-5-sonnet",            // 模型选择
     allowedTools = listOf("Read", "Write"), // 允许的工具
-    systemPrompt = "You are helpful",      // 系统提示
-    mcpServers = mapOf(...),              // MCP 服务器配置
-    permissionMode = PermissionMode.AUTO,  // 权限模式
-    maxTurns = 10,                        // 最大对话轮次
-    cwd = Path.of("/project"),            // 工作目录
-    hooks = mapOf(...)                    // 事件钩子
+    systemPrompt = "You are helpful",        // 系统提示
+    mcpServers = mapOf(...),                // MCP 服务器配置
+    permissionMode = PermissionMode.DEFAULT, // 权限模式（default/acceptEdits/plan/bypassPermissions/sandboxBashMode）
+    maxTurns = 10,                          // 最大对话轮次
+    cwd = Path.of("/project"),              // 工作目录
+    hooks = mapOf(...)                      // 事件钩子
 )
 ```
 
@@ -203,6 +215,16 @@ val options = ClaudeCodeOptions(
    - 连接超时：检查网络和 API 密钥
    - 消息解析错误：查看原始 JSON 输出
 
+## 官方 SDK 参考
+
+### Python 版本
+
+- 官方文档：<https://docs.claude.com/en/docs/claude-code/sdk/sdk-python>
+- 子模块路径：`external/claude-code-sdk-python`（跟踪 `anthropics/claude-code-sdk-python` 仓库 `main` 分支）
+- 初始化：`git submodule update --init external/claude-code-sdk-python`
+- 同步上游：`git submodule update --remote external/claude-code-sdk-python`
+- 如需锁定特定提交，请在子模块目录内 checkout 目标 commit 并回到主仓库提交 gitlink 变更，同时更新本文档与 `AGENTS.md`
+
 ## Toolwindow 模块 - UI 层
 
 ### 模块架构概览
@@ -263,12 +285,20 @@ UI层 (Compose组件)
   - `GrepToolDisplay` - 搜索操作
   - `TodoWriteDisplay` - 任务列表
 
+##### 工具卡片交互规范（2025-09 更新）
+- `CompactToolCallDisplay` 提供彩色侧边栏和工具徽标，首次点击调用 IDE 集成失败才会折叠/展开；除 TodoWrite/Task 类工具默认展开外，其余默认折叠。
+- TodoWrite 看板自动按内容计算高度，`activeForm` 通过 Tooltip 延迟展示，避免占用垂直空间。
+- 工具卡片不再渲染底部时间条或空白分隔块，状态信息统一在卡片顶部显示。
+- 复制按钮按工具类型拼装内容：TodoWrite 导出任务列表及完成度，Read/Grep/Bash 等复制聚合结果，Edit/MultiEdit 复制差异摘要。
+- 点击 `IDE 操作` 会调用对应处理器（Read/Write/Edit/MultiEdit 等）打开文件或 Diff；失败时仍可手动展开查看原始结果。
+
 #### 4. 消息转换系统
 
 **SdkMessageConverter** (`toolwindow/src/main/kotlin/com/claudecodeplus/ui/services/SdkMessageConverter.kt`)
-- SDK 消息类型到 UI 消息类型的转换
-- 工具调用解析和类型识别
-- 内容块处理和格式化
+- 将 SDK 消息片段转换为 `MessagePiece` 列表，保持流式顺序
+- 工具调用解析和类型识别，优先生成强类型 `SpecificToolUse` 展示数据
+- 按需聚合 `ToolResultEntry`，更新 `WAITING_RESULT` 等状态并回写 SessionObject
+- 未识别工具保留 `rawInput`/JSON 以便调试和向后兼容
 
 ### 关键特性
 

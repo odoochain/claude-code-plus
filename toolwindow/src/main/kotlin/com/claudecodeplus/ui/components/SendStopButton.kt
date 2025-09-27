@@ -54,6 +54,7 @@ fun SendStopButtonGroup(
     onImageSelected: (File) -> Unit = {},
     hasInput: Boolean = true,
     enabled: Boolean = true,
+    sendEnabled: Boolean = true,
     currentModel: com.claudecodeplus.ui.models.AiModel = com.claudecodeplus.ui.models.AiModel.OPUS,
     messageHistory: List<com.claudecodeplus.ui.models.EnhancedMessage> = emptyList(),
     inputText: String = "",
@@ -78,7 +79,7 @@ fun SendStopButtonGroup(
         // 图片选择按钮
         ImagePickerButton(
             onImageSelected = onImageSelected,
-            enabled = enabled && !isGenerating,
+            enabled = enabled && sendEnabled && !isGenerating,
             modifier = Modifier.size(36.dp)
         )
         
@@ -89,6 +90,7 @@ fun SendStopButtonGroup(
             onStop = onStop,
             hasInput = hasInput,
             enabled = enabled,
+            sendEnabled = sendEnabled,
             modifier = Modifier.size(36.dp)
         )
     }
@@ -107,28 +109,34 @@ fun SendStopButton(
     onInterruptAndSend: (() -> Unit)? = null,
     hasInput: Boolean = true,
     enabled: Boolean = true,
+    sendEnabled: Boolean = true,
     modifier: Modifier = Modifier
 ) {
     var showContextMenu by remember { mutableStateOf(false) }
-    
+
     // 确定当前图标
     val iconKey = when {
         isGenerating && !hasInput -> ClaudeIcons.Actions.stop  // 停止
         else -> ClaudeIcons.Actions.send  // 发送
     }
-    
+
+    val canStop = isGenerating && !hasInput
+    val canQueue = isGenerating && hasInput && sendEnabled
+    val canSend = !isGenerating && hasInput && sendEnabled
+    val isClickable = enabled && (canStop || canQueue || canSend)
+
     Box(modifier = modifier) {
         Box(
             modifier = Modifier
-                .clickable(enabled = enabled && (hasInput || isGenerating)) {
+                .clickable(enabled = isClickable) {
                     when {
-                        isGenerating && !hasInput -> onStop()  // 停止生成
-                        isGenerating && hasInput -> onSend()   // 添加到队列
-                        hasInput -> onSend()                   // 直接发送
+                        canStop -> onStop()
+                        canQueue -> onSend()
+                        canSend -> onSend()
                     }
                 }
                 .background(
-                    if (enabled && (hasInput || isGenerating))
+                    if (isClickable)
                         JewelTheme.globalColors.borders.focused
                     else
                         JewelTheme.globalColors.borders.focused.copy(alpha = 0.3f),
@@ -140,7 +148,7 @@ fun SendStopButton(
             Icon(
                 key = iconKey,
                 contentDescription = if (isGenerating && !hasInput) "停止生成" else "发送消息",
-                tint = if (enabled && (hasInput || isGenerating)) 
+                tint = if (isClickable)
                     JewelTheme.globalColors.panelBackground
                 else 
                     JewelTheme.globalColors.text.disabled,

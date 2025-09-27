@@ -19,6 +19,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.claudecodeplus.ui.models.AiModel
 import com.claudecodeplus.ui.models.PermissionMode
+import com.claudecodeplus.ui.models.sortOrder
 import com.claudecodeplus.ui.jewel.components.utils.ComboBoxChevronIcon
 import com.claudecodeplus.ui.jewel.components.utils.IconUtils
 import org.jetbrains.jewel.foundation.ExperimentalJewelApi
@@ -37,7 +38,7 @@ fun ChatInputModelSelector(
     compact: Boolean = false,
     modifier: Modifier = Modifier
 ) {
-    val models = listOf(AiModel.DEFAULT, AiModel.OPUS, AiModel.SONNET, AiModel.OPUS_PLAN, AiModel.OPUS_4)
+    val models = listOf(AiModel.DEFAULT, AiModel.OPUS, AiModel.SONNET, AiModel.OPUS_PLAN)
     val currentIndex = models.indexOf(currentModel).takeIf { it >= 0 } ?: 0
     
     ListComboBox(
@@ -81,12 +82,7 @@ fun ChatInputPermissionSelector(
     iconOnly: Boolean = false,
     modifier: Modifier = Modifier
 ) {
-    val permissionModes = listOf(
-        PermissionMode.DEFAULT,
-        PermissionMode.ACCEPT,
-        PermissionMode.BYPASS,
-        PermissionMode.PLAN
-    )
+    val permissionModes = PermissionMode.values().sortedBy { it.sortOrder }
     val currentIndex = permissionModes.indexOf(currentPermissionMode).takeIf { it >= 0 } ?: 0
     
     if (iconOnly) {

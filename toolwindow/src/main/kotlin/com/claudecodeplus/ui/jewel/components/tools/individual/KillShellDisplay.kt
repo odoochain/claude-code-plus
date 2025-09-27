@@ -31,7 +31,7 @@ fun KillShellDisplay(
         // 鍙湪闈炶鎯呮ā寮忎笅鏄剧ず宸ュ叿澶撮儴淇℃伅锛堥伩鍏嶅睍寮€鏃堕噸澶嶏級
         if (!showDetails) {
             ToolHeaderDisplay(
-                icon = "鈿?,
+                icon = "KILL",
                 toolName = "KillShell",
                 subtitle = "shell_id: ${killShellTool.shellId}",
                 status = toolCall.status
@@ -43,7 +43,7 @@ fun KillShellDisplay(
             when (val result = toolCall.result) {
                 is ToolResult.Success -> {
                     Text(
-                        text = "鉁?Shell杩涚▼宸茬粓姝? ${killShellTool.shellId}",
+                        text = "Shell ${killShellTool.shellId} stopped",
                         style = JewelTheme.defaultTextStyle.copy(
                             fontSize = 11.sp,
                             color = androidx.compose.ui.graphics.Color(0xFF4CAF50)
@@ -52,7 +52,7 @@ fun KillShellDisplay(
                 }
                 is ToolResult.Failure -> {
                     Text(
-                        text = "鉂?缁堟澶辫触: ${result.error}",
+                        text = "Stop failed: ${result.error}",
                         style = JewelTheme.defaultTextStyle.copy(
                             fontSize = 11.sp,
                             color = androidx.compose.ui.graphics.Color(0xFFFF6B6B)

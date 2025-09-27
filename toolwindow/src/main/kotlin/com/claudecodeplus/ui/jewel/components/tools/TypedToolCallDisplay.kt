@@ -206,7 +206,7 @@ fun TypedToolCallDisplay(
  * 通用工具展示组件（处理未知类型）
  */
 @Composable
-private fun GenericToolDisplay(
+internal fun GenericToolDisplay(
     toolCall: ToolCall,
     showDetails: Boolean
 ) {
@@ -241,7 +241,6 @@ private fun FallbackToolDisplay(
     // 这里可以调用原有的展示逻辑，或者实现简化版本
     GenericToolDisplay(toolCall, showDetails)
 }
-
 
 
 

@@ -19,6 +19,7 @@ class IdeaThemeAdapter {
         /**
          * 判断当前 IDEA 是否使用暗色主题
          */
+        @Suppress("DEPRECATION")
         fun isDarkTheme(): Boolean {
             return try {
                 // 方法1：使用 UIUtil 工具类（推荐）

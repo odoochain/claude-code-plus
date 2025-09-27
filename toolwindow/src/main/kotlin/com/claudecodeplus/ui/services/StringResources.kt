@@ -34,6 +34,9 @@ object StringResources {
     const val TASK_STATUS_IN_PROGRESS = "task_status_in_progress"
     const val TASK_STATUS_COMPLETED = "task_status_completed"
     const val NO_TASKS = "no_tasks"
+    const val MODEL_SWITCH_SUCCESS = "model_switch_success"
+    const val MODEL_SWITCH_FAILED = "model_switch_failed"
+    const val MODEL_SWITCH_HELP = "model_switch_help"
     
     // 文件操作
     const val DIRECTORIES = "directories"
@@ -103,6 +106,9 @@ object StringResources {
             
             // 消息显示
             "assistant_message" to "Assistant",
+            "model_switch_success" to "Model switched to %1\$s.",
+            "model_switch_failed" to "Failed to switch model to %1\$s: %2\$s",
+            "model_switch_help" to "Please specify a model name, e.g. `/model sonnet`.",
             
             // 错误消息
             "operation_failed" to "Operation failed: %1\$s",
@@ -197,6 +203,9 @@ object StringResources {
             
             // 消息显示
             "assistant_message" to "助手",
+            "model_switch_success" to "模型已切换为 %1\$s。",
+            "model_switch_failed" to "切换模型到 %1\$s 失败：%2\$s",
+            "model_switch_help" to "请输入模型名称，例如 `/model sonnet`。",
             
             // 错误消息
             "operation_failed" to "操作失败: %1\$s",

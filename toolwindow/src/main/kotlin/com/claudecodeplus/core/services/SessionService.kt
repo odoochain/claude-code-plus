@@ -116,4 +116,14 @@ interface SessionService {
      * @return 是否存在
      */
     suspend fun sessionExists(sessionId: String, projectPath: String): Boolean
+
+    /**
+     * 切换会话使用的 AI 模型
+     */
+    suspend fun setModel(sessionId: String, model: AiModel): Result<Unit>
+
+    /**
+     * 切换会话的权限模式
+     */
+    suspend fun setPermissionMode(sessionId: String, mode: PermissionMode): Result<Unit>
 }

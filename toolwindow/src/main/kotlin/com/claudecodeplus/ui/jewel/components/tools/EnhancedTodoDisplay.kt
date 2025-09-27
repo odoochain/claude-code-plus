@@ -1,10 +1,13 @@
-﻿package com.claudecodeplus.ui.jewel.components.tools
+﻿@file:OptIn(ExperimentalFoundationApi::class, org.jetbrains.jewel.foundation.ExperimentalJewelApi::class)
+
+package com.claudecodeplus.ui.jewel.components.tools
 
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -33,7 +36,9 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonPrimitive
 import org.jetbrains.jewel.foundation.theme.JewelTheme
+import org.jetbrains.jewel.foundation.ExperimentalJewelApi
 import org.jetbrains.jewel.ui.component.Text
+import org.jetbrains.jewel.ui.component.Tooltip
 
 @Composable
 fun EnhancedTodoDisplay(
@@ -107,22 +112,24 @@ private fun TodoList(todos: List<EnhancedTodoItem>) {
 
 @Composable
 private fun TodoListItem(todo: EnhancedTodoItem) {
-    val statusColor = when (todo.status.lowercase()) {
+    val normalizedStatus = todo.status.lowercase()
+
+    val statusColor = when (normalizedStatus) {
         "completed" -> Color(0xFF4CAF50)
         "in_progress" -> Color(0xFF2196F3)
         "pending" -> Color(0xFFFFC107)
         else -> JewelTheme.globalColors.borders.normal
     }
 
-    val statusLabel = when (todo.status.lowercase()) {
-        "completed" -> "完成"
-        "in_progress" -> "进行中"
-        "pending" -> "待处理"
+    val statusLabel = when (normalizedStatus) {
+        "completed" -> stringResource(StringResources.TASK_STATUS_COMPLETED)
+        "in_progress" -> stringResource(StringResources.TASK_STATUS_IN_PROGRESS)
+        "pending" -> stringResource(StringResources.TASK_STATUS_PENDING)
         else -> todo.status
     }
 
     val animatedScale by animateFloatAsState(
-        targetValue = if (todo.status.equals("in_progress", ignoreCase = true)) 1.2f else 1f,
+        targetValue = if (normalizedStatus == "in_progress") 1.2f else 1f,
         animationSpec = infiniteRepeatable(
             animation = tween(900),
             repeatMode = RepeatMode.Reverse
@@ -130,49 +137,74 @@ private fun TodoListItem(todo: EnhancedTodoItem) {
         label = "todoStatusPulse"
     )
 
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(4.dp))
-            .background(JewelTheme.globalColors.panelBackground.copy(alpha = 0.55f))
-            .padding(horizontal = 12.dp, vertical = 8.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp)
-    ) {
-        Box(
-            modifier = Modifier
-                .size(8.dp)
-                .scale(animatedScale)
-                .clip(RoundedCornerShape(50))
-                .background(statusColor)
-        )
+    val hasDetail = !todo.activeForm.equals(todo.content, ignoreCase = true)
 
-        Column(
-            modifier = Modifier.weight(1f),
-            verticalArrangement = Arrangement.spacedBy(2.dp)
+    val rowContent: @Composable () -> Unit = {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(4.dp))
+                .background(JewelTheme.globalColors.panelBackground.copy(alpha = 0.55f))
+                .padding(horizontal = 12.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            Text(
-                text = todo.content,
-                style = JewelTheme.defaultTextStyle.copy(fontSize = 12.sp)
+            Box(
+                modifier = Modifier
+                    .size(8.dp)
+                    .scale(animatedScale)
+                    .clip(RoundedCornerShape(50))
+                    .background(statusColor)
             )
-            if (!todo.activeForm.equals(todo.content, ignoreCase = true)) {
+
+            Row(
+                modifier = Modifier.weight(1f),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = todo.content,
+                    style = JewelTheme.defaultTextStyle.copy(fontSize = 12.sp),
+                    modifier = Modifier.weight(1f, fill = true)
+                )
+
+                if (hasDetail) {
+                    Text(
+                        text = "ⓘ",
+                        style = JewelTheme.defaultTextStyle.copy(
+                            fontSize = 11.sp,
+                            color = JewelTheme.globalColors.text.normal.copy(alpha = 0.6f)
+                        )
+                    )
+                }
+            }
+
+            Text(
+                text = statusLabel,
+                style = JewelTheme.defaultTextStyle.copy(
+                    fontSize = 11.sp,
+                    color = statusColor.copy(alpha = 0.9f)
+                )
+            )
+        }
+    }
+
+    if (hasDetail) {
+        Tooltip(
+            tooltip = {
                 Text(
                     text = todo.activeForm,
                     style = JewelTheme.defaultTextStyle.copy(
                         fontSize = 11.sp,
-                        color = JewelTheme.globalColors.text.normal.copy(alpha = 0.65f)
+                        color = JewelTheme.globalColors.text.normal.copy(alpha = 0.85f)
                     )
                 )
             }
+        ) {
+            rowContent()
         }
-
-        Text(
-            text = statusLabel,
-            style = JewelTheme.defaultTextStyle.copy(
-                fontSize = 11.sp,
-                color = statusColor.copy(alpha = 0.9f)
-            )
-        )
+    } else {
+        rowContent()
     }
 }
 

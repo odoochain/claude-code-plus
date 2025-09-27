@@ -2,11 +2,12 @@
 
 import com.claudecodeplus.core.logging.*
 import com.claudecodeplus.sdk.ClaudeCodeSdkClient
-import com.claudecodeplus.sdk.types.*
 import com.claudecodeplus.ui.models.*
+import com.claudecodeplus.ui.services.commands.ModelCommandHandler
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.*
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.CopyOnWriteArrayList
 import java.util.logging.Logger
 
 /**
@@ -39,6 +40,17 @@ object ClaudeCodeSdkAdapter {
      */
     private val sessionScopes = ConcurrentHashMap<String, CoroutineScope>()
 
+    private val modelCommandInterceptor = MessageInterceptor { chain ->
+        ModelCommandHandler.handle(chain)
+    }
+
+    /**
+     * 用户消息拦截器列表
+     */
+    private val messageInterceptors = CopyOnWriteArrayList<MessageInterceptor>().apply {
+        add(modelCommandInterceptor)
+    }
+
     /**
      * 为指定会话创建或获取 SDK 客户端
      */
@@ -70,89 +82,58 @@ object ClaudeCodeSdkAdapter {
      */
     suspend fun sendMessage(
         sessionId: String,
-        message: EnhancedMessage,
+        message: EnhancedMessage.User,
         sessionObject: SessionObject,
         project: Project? = null
     ): Flow<EnhancedMessage> {
         logD("🚀🚀🚀 [ClaudeCodeSdkAdapter] sendMessage 函数被调用!! sessionId=$sessionId, content=${message.content.take(50)}")
         logger.info("🚀 [ClaudeCodeSdkAdapter] sendMessage 被调用: sessionId=$sessionId, content=${message.content.take(50)}")
 
-        try {
+        return try {
             logD("🔧 [ClaudeCodeSdkAdapter] 尝试获取或创建客户端...")
             val client = getOrCreateClient(sessionId, sessionObject, project)
 
-            // 确保客户端已连接
             if (!client.isConnected()) {
                 logD("🔌 [ClaudeCodeSdkAdapter] 连接会话 $sessionId 的 SDK 客户端")
                 logger.info("🔌 连接会话 $sessionId 的 SDK 客户端")
                 client.connect()
             }
 
-            // 转换并发送消息
-            logD("📤 [ClaudeCodeSdkAdapter] 转换并发送消息...")
-            val sdkUserMessage = SdkMessageConverter.toSdkUserMessage(message, sessionId)
-            client.query(message.content, sessionId)
+            val responses = mutableListOf<EnhancedMessage>()
+            val interceptorsSnapshot = messageInterceptors.toList()
+            val chain = RealChain(
+                interceptors = interceptorsSnapshot,
+                index = 0,
+                sessionId = sessionId,
+                currentMessage = message,
+                sessionObject = sessionObject,
+                project = project,
+                client = client,
+                responses = responses
+            )
 
-            // 返回响应流
-            logD("📬 [ClaudeCodeSdkAdapter] 返回响应流...")
-            return client.receiveResponse()
-                .onStart {
-                    logD("🎬 [ClaudeCodeSdkAdapter] 响应流开始...")
-                    logger.info("🎬 会话 $sessionId 响应流开始")
+            val handled = chain.proceed(message)
+            if (handled) {
+                flow {
+                    responses.forEach { emit(it) }
                 }
-                .map { sdkMessage ->
-                    logD("📨 [ClaudeCodeSdkAdapter] 收到SDK原始消息: ${sdkMessage::class.simpleName}")
-                    logger.info("📨 会话 $sessionId 收到 SDK 消息: ${sdkMessage::class.simpleName}")
-
-                    val enhancedMessage = SdkMessageConverter.fromSdkMessage(sdkMessage, sessionObject)
-    //                     logD("✅ [ClaudeCodeSdkAdapter] 转换后的消息: role=${enhancedMessage.role}, content=${enhancedMessage.content.take(50)}")
-                    logger.info("✅ 会话 $sessionId 转换后消息: role=${enhancedMessage.role}")
-
-                    enhancedMessage
-                }
-                // 移除 onEach 回调分发，避免与 responseFlow.collect 重复处理
-                // .onEach { enhancedMessage ->
-                //     // 分发到会话回调
-                //     sessionCallbacks[sessionId]?.invoke(enhancedMessage)
-                // }
-                .catch { error ->
-                    when (error) {
-                        is CancellationException -> {
-                            // 协程取消是正常的生命周期事件，不是错误
-    //                             logD("⚠️ [ClaudeCodeSdkAdapter] 会话 $sessionId 操作被取消: ${error.message}")
-                            logger.info("⚠️ 会话 $sessionId 操作被取消: ${error.message}")
-                            // 重新抛出以保持协程语义
-                            throw error
-                        }
-                        else -> {
-                            logger.severe("❌ 会话 $sessionId 消息处理错误: ${error.message}")
-                            emit(EnhancedMessage(
-                                role = MessageRole.ERROR,
-                                content = "处理消息时发生错误: ${error.message}",
-                                isError = true,
-                                status = MessageStatus.FAILED
-                            ))
-                        }
-                    }
-                }
+            } else {
+                performQuery(sessionId, chain.userMessage, sessionObject, client)
+            }
         } catch (e: CancellationException) {
-            // 协程取消是正常的生命周期事件，直接抛出
-    //             logD("⚠️ [ClaudeCodeSdkAdapter] sendMessage 操作被取消: ${e.message}")
             logger.info("⚠️ sendMessage 操作被取消: ${e.message}")
             throw e
         } catch (e: Exception) {
-    //             logD("❌❌❌ [ClaudeCodeSdkAdapter] sendMessage 异常: ${e.message}")
             logger.severe("❌ [ClaudeCodeSdkAdapter] sendMessage 异常: ${e.message}")
             logE("Exception caught", e)
-
-            // 返回错误流
-            return flow {
-                emit(EnhancedMessage(
-                    role = MessageRole.ERROR,
-                    content = "发送消息失败: ${e.message}",
-                    isError = true,
-                    status = MessageStatus.FAILED
-                ))
+            flow {
+                emit(
+                    EnhancedMessage.Error(
+                        content = "发送消息失败: ${e.message}",
+                        timestamp = System.currentTimeMillis(),
+                        throwable = e
+                    )
+                )
             }
         }
     }
@@ -174,6 +155,13 @@ object ClaudeCodeSdkAdapter {
     }
 
     /**
+     * 注册用户消息拦截器
+     */
+    fun registerMessageInterceptor(interceptor: MessageInterceptor) {
+        messageInterceptors.add(interceptor)
+    }
+
+    /**
      * 中断会话
      */
     suspend fun interruptSession(sessionId: String) {
@@ -183,6 +171,39 @@ object ClaudeCodeSdkAdapter {
             client.interrupt()
         } else {
             logger.warning("⚠️ 尝试中断不存在的会话: $sessionId")
+        }
+    }
+
+    /**
+     * 切换会话使用的模型
+     */
+    suspend fun setModel(sessionId: String, model: AiModel) {
+        val client = sessionClients[sessionId]
+        if (client != null) {
+            if (!client.isConnected()) {
+                client.connect()
+            }
+            val cliModel = if (model == AiModel.DEFAULT) null else model.cliName
+            logger.info("🔄 会话 $sessionId 切换模型为 ${cliModel ?: "default"}")
+            client.setModel(cliModel)
+        } else {
+            logger.warning("⚠️ 尝试在不存在的会话上切换模型: $sessionId")
+        }
+    }
+
+    /**
+     * 切换会话的权限模式
+     */
+    suspend fun setPermissionMode(sessionId: String, mode: PermissionMode) {
+        val client = sessionClients[sessionId]
+        if (client != null) {
+            if (!client.isConnected()) {
+                client.connect()
+            }
+            logger.info("🛡️ 会话 $sessionId 切换权限模式为 ${mode.cliName}")
+            client.setPermissionMode(mode.sdkMode)
+        } else {
+            logger.warning("⚠️ 尝试在不存在的会话上切换权限模式: $sessionId")
         }
     }
 
@@ -250,6 +271,50 @@ object ClaudeCodeSdkAdapter {
         logger.info("✅ 所有会话已关闭")
     }
 
+    private suspend fun performQuery(
+        sessionId: String,
+        message: EnhancedMessage.User,
+        sessionObject: SessionObject,
+        client: ClaudeCodeSdkClient
+    ): Flow<EnhancedMessage> {
+        logD("📤 [ClaudeCodeSdkAdapter] 发送消息到 CLI: sessionId=$sessionId")
+        logger.info("📤 会话 $sessionId 正在向 CLI 发送消息")
+
+        client.query(message.content, sessionId)
+
+        return client.receiveResponse()
+            .onStart {
+                logD("🎬 [ClaudeCodeSdkAdapter] 响应流开始...")
+                logger.info("🎬 会话 $sessionId 响应流开始")
+            }
+            .map { sdkMessage ->
+                logD("📨 [ClaudeCodeSdkAdapter] 收到SDK原始消息: ${sdkMessage::class.simpleName}")
+                logger.info("📨 会话 $sessionId 收到 SDK 消息: ${sdkMessage::class.simpleName}")
+
+                val enhancedMessage = SdkMessageConverter.fromSdkMessage(sdkMessage, sessionObject)
+                logger.info("✅ 会话 $sessionId 转换后消息: role=${enhancedMessage.role}")
+                enhancedMessage
+            }
+            .catch { error ->
+                when (error) {
+                    is CancellationException -> {
+                        logger.info("⚠️ 会话 $sessionId 操作被取消: ${error.message}")
+                        throw error
+                    }
+                    else -> {
+                        logger.severe("❌ 会话 $sessionId 消息处理错误: ${error.message}")
+                        emit(
+                            EnhancedMessage.Error(
+                                content = "处理消息时发生错误: ${error.message}",
+                                timestamp = System.currentTimeMillis(),
+                                throwable = error
+                            )
+                        )
+                    }
+                }
+            }
+    }
+
     /**
      * 为会话启动消息监听
      * 这个方法启动一个协程来持续监听 SDK 客户端的消息
@@ -275,13 +340,60 @@ object ClaudeCodeSdkAdapter {
                 throw e
             } catch (e: Exception) {
                 logger.severe("❌ 会话 $sessionId 消息监听异常: ${e.message}")
-                callback(EnhancedMessage(
-                    role = MessageRole.ERROR,
+                callback(EnhancedMessage.Error(
                     content = "消息监听异常: ${e.message}",
-                    isError = true,
-                    status = MessageStatus.FAILED
+                    timestamp = System.currentTimeMillis(),
+                    throwable = e
                 ))
             }
         }
+    }
+
+    private class RealChain(
+        private val interceptors: List<MessageInterceptor>,
+        private val index: Int,
+        override val sessionId: String,
+        private var currentMessage: EnhancedMessage.User,
+        override val sessionObject: SessionObject,
+        override val project: Project?,
+        override val client: ClaudeCodeSdkClient,
+        private val responses: MutableList<EnhancedMessage>
+    ) : MessageInterceptor.Chain {
+
+        override var userMessage: EnhancedMessage.User
+            get() = currentMessage
+            set(value) {
+                currentMessage = value
+            }
+
+        override fun emit(message: EnhancedMessage) {
+            responses += message
+        }
+
+        override suspend fun proceed(message: EnhancedMessage.User): Boolean {
+            currentMessage = message
+            if (index >= interceptors.size) {
+                return false
+            }
+            val next = RealChain(interceptors, index + 1, sessionId, currentMessage, sessionObject, project, client, responses)
+            val handled = interceptors[index].intercept(next)
+            currentMessage = next.userMessage
+            return handled
+        }
+    }
+}
+
+fun interface MessageInterceptor {
+    suspend fun intercept(chain: Chain): Boolean
+
+    interface Chain {
+        val sessionId: String
+        var userMessage: EnhancedMessage.User
+        val sessionObject: SessionObject
+        val project: Project?
+        val client: ClaudeCodeSdkClient
+
+        fun emit(message: EnhancedMessage)
+        suspend fun proceed(message: EnhancedMessage.User = this.userMessage): Boolean
     }
 }

@@ -62,12 +62,7 @@ class SessionServiceImpl(
             val options = ClaudeCodeOptions(
                 model = model.cliName,
                 cwd = java.nio.file.Paths.get(projectPath),
-                permissionMode = when (permissionMode) {
-                    PermissionMode.DEFAULT -> com.claudecodeplus.sdk.types.PermissionMode.DEFAULT
-                    PermissionMode.ACCEPT -> com.claudecodeplus.sdk.types.PermissionMode.ACCEPT_EDITS
-                    PermissionMode.BYPASS -> com.claudecodeplus.sdk.types.PermissionMode.BYPASS_PERMISSIONS
-                    PermissionMode.PLAN -> com.claudecodeplus.sdk.types.PermissionMode.PLAN
-                }
+                permissionMode = permissionMode.sdkMode
             )
 
             // 创建 SDK 客户端
@@ -297,6 +292,19 @@ class SessionServiceImpl(
             logE("检查会话存在性失败", e)
             false
         }
+    }
+
+    override suspend fun setModel(sessionId: String, model: AiModel): Result<Unit> = suspendResultOf {
+        val client = sessionClients[sessionId]
+            ?: throw AppError.SessionError("会话不存在: $sessionId", sessionId = sessionId)
+        val target = if (model == AiModel.DEFAULT) null else model.cliName
+        client.setModel(target)
+    }
+
+    override suspend fun setPermissionMode(sessionId: String, mode: PermissionMode): Result<Unit> = suspendResultOf {
+        val client = sessionClients[sessionId]
+            ?: throw AppError.SessionError("会话不存在: $sessionId", sessionId = sessionId)
+        client.setPermissionMode(mode.sdkMode)
     }
     
     /**

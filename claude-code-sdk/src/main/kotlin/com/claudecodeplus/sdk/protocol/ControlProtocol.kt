@@ -261,7 +261,15 @@ class ControlProtocol(
             
             // Send to waiting initialize function
             _systemInitReceived.trySend(serverInfo)
-            
+
+            // Broadcast as a regular SDK SystemMessage so UI/consumers can react
+            kotlin.runCatching {
+                val systemMessage = messageParser.parseMessage(jsonElement)
+                _sdkMessages.send(systemMessage)
+            }.onFailure { error ->
+                println("Failed to dispatch system init message: ${error.message}")
+            }
+
             println("System initialization received: $serverInfo")
         } catch (e: Exception) {
             println("Failed to handle system init: ${e.message}")
@@ -494,7 +502,30 @@ class ControlProtocol(
             throw ControlProtocolException("Interrupt failed: ${response.error}")
         }
     }
+
+    suspend fun setPermissionMode(mode: PermissionMode) {
+        val modeValue = mode.toProtocolValue()
+        val response = sendControlRequest(SetPermissionModeRequest(mode = modeValue))
+        if (response.subtype == "error") {
+            throw ControlProtocolException("Failed to set permission mode: ${response.error}")
+        }
+    }
+
+    suspend fun setModel(model: String?) {
+        val response = sendControlRequest(SetModelRequest(model = model))
+        if (response.subtype == "error") {
+            throw ControlProtocolException("Failed to set model: ${response.error}")
+        }
+    }
     
+    private fun PermissionMode.toProtocolValue(): String = when (this) {
+        PermissionMode.DEFAULT -> "default"
+        PermissionMode.ACCEPT_EDITS -> "acceptEdits"
+        PermissionMode.PLAN -> "plan"
+        PermissionMode.BYPASS_PERMISSIONS -> "bypassPermissions"
+        PermissionMode.SANDBOX_BASH -> "sandboxBashMode"
+    }
+
     /**
      * Convert hooks configuration to protocol format.
      */

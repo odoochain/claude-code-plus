@@ -2,6 +2,8 @@
 
 import com.claudecodeplus.core.logging.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.TextRange
 // import com.claudecodeplus.core.di.ServiceContainer
@@ -13,6 +15,9 @@ import androidx.compose.ui.text.TextRange
 import com.claudecodeplus.ui.services.DefaultSessionConfig
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.*
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.jsonPrimitive
 import java.util.UUID
 
 /**
@@ -90,6 +95,23 @@ class SessionObjectV2(
      * 选择的权限模式
      */
     var selectedPermissionMode by mutableStateOf(initialPermissionMode ?: DefaultSessionConfig.defaultPermissionMode)
+
+    fun applyModelFromCli(cliModel: String) {
+        AiModel.fromCliName(cliModel)?.let { model ->
+            if (selectedModel != model) {
+                selectedModel = model
+            }
+        }
+    }
+
+    fun applyPermissionModeFromCli(cliMode: String) {
+        PermissionMode.fromCliName(cliMode)?.let { mode ->
+            if (selectedPermissionMode != mode) {
+                selectedPermissionMode = mode
+            }
+        }
+    }
+
     
     /**
      * 是否跳过权限确认
@@ -168,8 +190,9 @@ class SessionObjectV2(
     var currentSession by mutableStateOf<com.claudecodeplus.session.models.SessionInfo?>(null)
     
     /**
-     * 正在执行的工具调用
+     * 正在等待结果的工具调用
      */
+    private val pendingToolCalls = mutableStateMapOf<String, ToolCall>()
     val runningToolCalls = mutableStateListOf<ToolCall>()
     
     /**
@@ -205,9 +228,8 @@ class SessionObjectV2(
     //             logD("[SessionObjectV2] 发送消息: ${message.take(50)}...")
             
             // 创建用户消息
-            val userMessage = EnhancedMessage(
+            val userMessage = EnhancedMessage.User(
                 id = UUID.randomUUID().toString(),
-                role = MessageRole.USER,
                 content = message,
                 timestamp = System.currentTimeMillis()
             )
@@ -237,7 +259,8 @@ class SessionObjectV2(
         currentStreamJob = null
         currentProcess?.destroyForcibly()
         currentProcess = null
-        runningToolCalls.clear()
+        pendingToolCalls.clear()
+        refreshRunningToolCalls()
         currentTaskDescription = null
         taskStartTime = null
     }
@@ -282,7 +305,8 @@ class SessionObjectV2(
         scrollPosition = 0f
         sessionInfo = null
         currentSession = null
-        runningToolCalls.clear()
+        pendingToolCalls.clear()
+        refreshRunningToolCalls()
         claudeProcess = null
         currentStreamJob?.cancel()
         currentStreamJob = null
@@ -318,6 +342,10 @@ class SessionObjectV2(
      * 添加消息
      */
     fun addMessage(message: EnhancedMessage) {
+        if (message.content.isBlank() && message.pieces.isEmpty()) {
+            logD("[SessionObjectV2] ⏭️ 忽略空白消息: id=${message.id}, role=${message.role}")
+            return
+        }
         // 避免重复添加相同ID的消息
         val isDuplicate = messages.any { it.id == message.id }
         if (!isDuplicate) {
@@ -363,7 +391,8 @@ class SessionObjectV2(
         isGenerating = false
         currentTaskDescription = null
         taskStartTime = null
-        runningToolCalls.clear()
+        pendingToolCalls.clear()
+        refreshRunningToolCalls()
     }
     
     /**
@@ -511,37 +540,59 @@ class SessionObjectV2(
      * 添加正在执行的工具调用
      */
     fun addRunningToolCall(toolCall: ToolCall) {
-        runningToolCalls.add(toolCall)
+        pendingToolCalls[toolCall.id] = toolCall
+        refreshRunningToolCalls()
     }
     
     /**
      * 移除已完成的工具调用
      */
     fun removeRunningToolCall(toolCallId: String) {
-        runningToolCalls.removeAll { it.id == toolCallId }
+        pendingToolCalls.remove(toolCallId)
+        refreshRunningToolCalls()
     }
     
     /**
      * 更新工具调用状态
      */
-    fun updateToolCallStatus(toolCallId: String, status: ToolCallStatus, result: ToolResult? = null) {
-        runningToolCalls.find { it.id == toolCallId }?.let { toolCall ->
-            val updatedToolCall = toolCall.copy(
-                status = status,
-                result = result,
-                endTime = if (status in listOf(ToolCallStatus.SUCCESS, ToolCallStatus.FAILED)) 
-                    System.currentTimeMillis() else null
-            )
-            
-            val index = runningToolCalls.indexOf(toolCall)
-            if (index >= 0) {
-                runningToolCalls[index] = updatedToolCall
+    fun updateToolCallStatus(
+        toolCallId: String,
+        status: ToolCallStatus,
+        result: ToolResult? = null,
+        resultEntry: ToolResultEntry? = null,
+        resultMessageId: String? = null
+    ) {
+        val existing = pendingToolCalls[toolCallId] ?: findToolCallById(toolCallId) ?: return
+        val mergedEntries = if (resultEntry == null) {
+            existing.resultEntries
+        } else {
+            existing.resultEntries + resultEntry
+        }
+        val updatedToolCall = existing.copy(
+            status = status,
+            result = result ?: existing.result,
+            resultEntries = mergedEntries,
+            endTime = if (status in listOf(ToolCallStatus.SUCCESS, ToolCallStatus.FAILED, ToolCallStatus.CANCELLED)) {
+                System.currentTimeMillis()
+            } else {
+                existing.endTime
             }
-            
-            // 如果完成，从运行列表中移除
-            if (status in listOf(ToolCallStatus.SUCCESS, ToolCallStatus.FAILED)) {
-                removeRunningToolCall(toolCallId)
+        )
+        pendingToolCalls[toolCallId] = updatedToolCall
+        refreshRunningToolCalls()
+        messages = messages.map { message ->
+            val newPieces = message.pieces.map { piece ->
+                if (piece is MessagePiece.ToolCallPiece && piece.toolCall.id == toolCallId) {
+                    piece.copy(toolCall = updatedToolCall)
+                } else {
+                    piece
+                }
             }
+            message.copy(pieces = newPieces)
+        }
+        if (status in listOf(ToolCallStatus.SUCCESS, ToolCallStatus.FAILED, ToolCallStatus.CANCELLED)) {
+            pendingToolCalls.remove(toolCallId)
+            refreshRunningToolCalls()
         }
     }
     
@@ -549,13 +600,31 @@ class SessionObjectV2(
      * 获取正在执行的工具调用数量
      */
     val runningToolCallsCount: Int
-        get() = runningToolCalls.size
+        get() = pendingToolCalls.size
     
     /**
      * 检查是否有工具正在执行
      */
     val hasRunningToolCalls: Boolean
-        get() = runningToolCalls.isNotEmpty()
+        get() = pendingToolCalls.isNotEmpty()
+
+    private fun refreshRunningToolCalls() {
+        runningToolCalls.clear()
+        runningToolCalls.addAll(pendingToolCalls.values.sortedBy { it.startTime })
+    }
+
+    fun findToolCallById(toolCallId: String): ToolCall? {
+        pendingToolCalls[toolCallId]?.let { return it }
+
+        messages.asReversed().forEach { message ->
+            message.pieces.asReversed().forEach { piece ->
+                if (piece is MessagePiece.ToolCallPiece && piece.toolCall.id == toolCallId) {
+                    return piece.toolCall
+                }
+            }
+        }
+        return null
+    }
     
     // ========== 状态保存和恢复（兼容性） ==========
     
@@ -659,6 +728,9 @@ class SessionObjectV2(
      */
     fun processNewMessage(message: EnhancedMessage) {
         addMessage(message)
+        if (message is EnhancedMessage.System) {
+            handleSystemUpdate(message)
+        }
     }
     
     // ========== 生命周期清理 ==========
@@ -674,5 +746,13 @@ class SessionObjectV2(
     
     override fun toString(): String {
         return "SessionObjectV2(sessionId=$sessionId, messages=${messages.size}, isGenerating=$isGenerating, queue=${questionQueue.size})"
+    }
+
+    private fun handleSystemUpdate(systemMessage: EnhancedMessage.System) {
+        val payload = systemMessage.rawData as? JsonObject ?: return
+        payload["model"]?.jsonPrimitive?.contentOrNull?.let { applyModelFromCli(it) }
+        payload["permissionMode"]?.jsonPrimitive?.contentOrNull
+            ?: payload["permission_mode"]?.jsonPrimitive?.contentOrNull
+            ?.let { applyPermissionModeFromCli(it) }
     }
 }

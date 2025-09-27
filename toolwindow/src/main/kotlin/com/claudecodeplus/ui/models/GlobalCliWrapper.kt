@@ -63,7 +63,7 @@ object GlobalCliWrapper {
      */
     suspend fun sendMessage(
         sessionId: String,
-        message: EnhancedMessage,
+        message: EnhancedMessage.User,
         sessionObject: SessionObject,
         project: Project? = null
     ): Flow<EnhancedMessage> {
@@ -82,6 +82,14 @@ object GlobalCliWrapper {
      */
     suspend fun closeSession(sessionId: String) {
         ClaudeCodeSdkAdapter.closeSession(sessionId)
+    }
+
+    suspend fun setModel(sessionId: String, model: AiModel) {
+        ClaudeCodeSdkAdapter.setModel(sessionId, model)
+    }
+
+    suspend fun setPermissionMode(sessionId: String, mode: PermissionMode) {
+        ClaudeCodeSdkAdapter.setPermissionMode(sessionId, mode)
     }
 
     /**

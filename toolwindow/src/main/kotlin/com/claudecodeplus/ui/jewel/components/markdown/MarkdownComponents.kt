@@ -4,6 +4,8 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
@@ -69,17 +71,20 @@ fun MarkdownHeading(
 /**
  * Markdown 段落组件
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun MarkdownParagraph(
     content: @Composable () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    Box(
-        modifier = modifier
-            .fillMaxWidth()
-            .padding(vertical = 6.dp)
-    ) {
-        SelectionContainer {
+    SelectionContainer {
+        FlowRow(
+            modifier = modifier
+                .fillMaxWidth()
+                .padding(vertical = 6.dp),
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
             content()
         }
     }
@@ -237,7 +242,8 @@ fun MarkdownInlineCode(
             style = JewelTheme.defaultTextStyle.copy(
                 fontSize = 12.sp,
                 fontFamily = FontFamily.Monospace
-            )
+            ),
+            modifier = Modifier.padding(end = 2.dp)
         )
     }
 }
@@ -492,8 +498,9 @@ fun MarkdownText(
         text = text,
         style = JewelTheme.defaultTextStyle.copy(
             fontWeight = if (bold) FontWeight.Bold else FontWeight.Normal,
-            fontStyle = if (italic) FontStyle.Italic else FontStyle.Normal
+            fontStyle = if (italic) FontStyle.Italic else FontStyle.Normal,
+            lineHeight = 20.sp
         ),
-        modifier = modifier
+        modifier = modifier.padding(end = 2.dp)
     )
 }

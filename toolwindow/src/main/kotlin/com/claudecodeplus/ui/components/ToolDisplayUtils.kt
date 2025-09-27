@@ -1,6 +1,7 @@
 package com.claudecodeplus.ui.jewel.components.tools
 
 import com.claudecodeplus.ui.models.ToolCall
+import com.claudecodeplus.ui.models.ToolDisplayData
 
 /**
  * 工具显示相关的工具函数
@@ -43,6 +44,19 @@ fun isSingleParamTool(toolName: String): Boolean {
  * 获取工具的主要参数值
  */
 fun getPrimaryParamValue(toolCall: ToolCall): String? {
+    toolCall.displayData?.let {
+        return when (it) {
+            is ToolDisplayData.FileRead -> it.filePath
+            is ToolDisplayData.FileWrite -> it.filePath
+            is ToolDisplayData.FileEdit -> it.filePath
+            is ToolDisplayData.MultiEdit -> it.filePath
+            is ToolDisplayData.TodoBoard -> toolCall.name
+            is ToolDisplayData.Command -> it.command
+            is ToolDisplayData.FileSearch -> it.pattern
+            is ToolDisplayData.WebRequest -> it.url
+        }
+    }
+
     // 首先检查是否有映射的主要参数
     val primaryParam = PRIMARY_PARAM_MAPPING.entries
         .firstOrNull { toolCall.name.contains(it.key, ignoreCase = true) }

@@ -160,6 +160,7 @@ fun UnifiedInputArea(
                     onContextRemove = onContextRemove,
                     onSend = onSend,
                     isGenerating = isGenerating,
+                    sendEnabled = sessionObject?.canSend ?: true,
                     enabled = enabled,
                     selectedModel = selectedModel,
                     onModelChange = onModelChange,
@@ -192,17 +193,18 @@ fun UnifiedInputArea(
                         verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         // 检查是否是压缩命令消息
-                        val compactStatus = parseCompactCommandStatus(msg.content)
+                        val compactInfo = parseCompactCommandInfo(msg.content)
                         
-                        if (compactStatus != null) {
+                        if (compactInfo != null) {
                             // 显示压缩命令组件
                             CompactCommandDisplay(
-                                status = compactStatus,
-                                message = when (compactStatus) {
+                                status = compactInfo.status,
+                                message = when (compactInfo.status) {
                                     CompactCommandStatus.INITIATED -> "准备压缩当前会话"
                                     CompactCommandStatus.PROCESSING -> "Claude 正在分析和压缩会话历史"
                                     CompactCommandStatus.COMPLETED -> "新的会话已创建，包含之前对话的摘要"
                                 },
+                                outputText = compactInfo.outputText,
                                 modifier = Modifier.fillMaxWidth()
                             )
                         } else if (isCompactCommandMessage(msg.content)) {
@@ -303,6 +305,7 @@ fun UnifiedInputArea(
                         onStop = onStop ?: {},
                         hasInput = textFieldValue.text.isNotBlank(),
                         enabled = enabled,
+                        sendEnabled = sessionObject?.canSend ?: true,
                         currentModel = selectedModel,
                         messageHistory = sessionObject?.messages ?: emptyList(),
                         inputText = textFieldValue.text,
@@ -310,18 +313,7 @@ fun UnifiedInputArea(
                         sessionTokenUsage = sessionObject?.totalSessionTokenUsage
                     )
                 }
-                InputAreaMode.DISPLAY -> {
-                    message?.timestamp?.let { timestamp ->
-                        Text(
-                            text = SimpleDateFormat("HH:mm:ss", Locale.getDefault())
-                                .format(Date(timestamp)),
-                            style = JewelTheme.defaultTextStyle.copy(
-                                fontSize = 9.sp,
-                                color = JewelTheme.globalColors.text.normal.copy(alpha = 0.5f)
-                            )
-                        )
-                    }
-                }
+                InputAreaMode.DISPLAY -> Unit
             }
         }
     }

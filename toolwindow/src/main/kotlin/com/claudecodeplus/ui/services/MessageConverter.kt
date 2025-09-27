@@ -10,6 +10,8 @@ import com.claudecodeplus.sdk.types.data
 import com.claudecodeplus.sdk.types.timestamp
 import com.claudecodeplus.ui.models.EnhancedMessage
 import com.claudecodeplus.ui.models.MessageRole
+import com.claudecodeplus.ui.models.MessagePiece
+import com.claudecodeplus.ui.models.MessageStatus
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonArray
@@ -88,17 +90,36 @@ object MessageConverter {
             System.currentTimeMillis()
         }
         
-        val enhancedMessage = EnhancedMessage(
-            id = this.messageId ?: java.util.UUID.randomUUID().toString(),
-            role = if (role == "user") MessageRole.USER else MessageRole.ASSISTANT,
-            content = messageContent,
-            timestamp = timestampMillis,
-            toolCalls = extractToolCalls(contentJson),
-            tokenUsage = extractTokenUsage(contentJson), // 提取真实token信息
-            isStreaming = false // 事件流中的消息都是完整的
-        )
-        
-        // 转换完成: ${enhancedMessage.role}
+        val toolCalls = extractToolCalls(contentJson)
+        val pieces = buildList {
+            if (messageContent.isNotBlank()) {
+                add(MessagePiece.Text(messageContent))
+            }
+            toolCalls.forEach { toolCall ->
+                add(MessagePiece.ToolCallPiece(toolCall))
+            }
+        }
+        val tokenUsage = extractTokenUsage(contentJson)
+        val messageId = this.messageId ?: java.util.UUID.randomUUID().toString()
+        val enhancedMessage = if (role == "user") {
+            EnhancedMessage.User(
+                id = messageId,
+                content = messageContent,
+                timestamp = timestampMillis,
+                pieces = pieces,
+                tokenUsage = tokenUsage,
+                status = MessageStatus.COMPLETE
+            )
+        } else {
+            EnhancedMessage.Assistant(
+                id = messageId,
+                content = messageContent,
+                timestamp = timestampMillis,
+                pieces = pieces,
+                tokenUsage = tokenUsage,
+                status = MessageStatus.COMPLETE
+            )
+        }
         return enhancedMessage
     }
     
@@ -251,11 +272,12 @@ object MessageConverter {
                     val toolCall = com.claudecodeplus.ui.models.ToolCall(
                         id = toolId,
                         name = toolName,
+                        toolType = inferUiToolType(toolName),
+                        displayName = toolName,
+                        rawInput = inputJson,
                         parameters = parameters,
-                        status = com.claudecodeplus.ui.models.ToolCallStatus.RUNNING,
-                        result = null,
-                        startTime = System.currentTimeMillis(),
-                        endTime = null
+                        status = com.claudecodeplus.ui.models.ToolCallStatus.WAITING_RESULT,
+                        startTime = System.currentTimeMillis()
                     )
                     
                     toolCalls.add(toolCall)
@@ -349,4 +371,16 @@ object MessageConverter {
         }
     }
     
+}
+
+private fun inferUiToolType(name: String): com.claudecodeplus.ui.models.ToolType {
+    return when {
+        name.equals("Read", ignoreCase = true) -> com.claudecodeplus.ui.models.ToolType.READ_FILE
+        name.equals("Write", ignoreCase = true) -> com.claudecodeplus.ui.models.ToolType.EDIT_FILE
+        name.equals("Edit", ignoreCase = true) || name.equals("MultiEdit", ignoreCase = true) -> com.claudecodeplus.ui.models.ToolType.EDIT_FILE
+        name.equals("Bash", ignoreCase = true) || name.equals("BashOutput", ignoreCase = true) || name.equals("KillShell", ignoreCase = true) -> com.claudecodeplus.ui.models.ToolType.RUN_COMMAND
+        name.equals("Glob", ignoreCase = true) || name.equals("Grep", ignoreCase = true) -> com.claudecodeplus.ui.models.ToolType.SEARCH_FILES
+        name.equals("WebFetch", ignoreCase = true) || name.equals("WebSearch", ignoreCase = true) -> com.claudecodeplus.ui.models.ToolType.WEB_SEARCH
+        else -> com.claudecodeplus.ui.models.ToolType.OTHER
+    }
 }
