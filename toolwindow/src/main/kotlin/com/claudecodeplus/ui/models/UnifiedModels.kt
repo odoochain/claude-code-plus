@@ -1,6 +1,13 @@
 package com.claudecodeplus.ui.models
 
 import java.util.UUID
+import com.claudecodeplus.sdk.types.MultiEditToolUse
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+
 
 /**
  * AI 模型枚举 - 定义可用的 Claude 模型
@@ -37,7 +44,14 @@ enum class AiModel(
     OPUS_PLAN("Opus Plan", "opusplan", "Planning mode, analysis only", 200_000, "Plan", "📝"),
     
     // 最新版 Opus 4 - 特定版本
-    OPUS_4("Opus 4", "claude-opus-4-20250514", "Latest Opus 4 model", 200_000, "O4", "✨")
+    OPUS_4("Opus 4", "claude-opus-4-20250514", "Latest Opus 4 model", 200_000, "O4", "✨");
+
+    companion object {
+        fun fromCliName(cliName: String?): AiModel? {
+            if (cliName.isNullOrBlank()) return null
+            return entries.firstOrNull { it.cliName.equals(cliName, ignoreCase = true) }
+        }
+    }
 }
 
 /**
@@ -72,7 +86,17 @@ enum class PermissionMode(
     BYPASS("Bypass", "bypassPermissions", "Bypass permission checks", "Bypass", "🚀"),
     
     // 计划模式 - AI 只生成操作计划，不实际执行
-    PLAN("Plan", "plan", "Planning only, no execution", "Plan", "📋")
+    PLAN("Plan", "plan", "Planning only, no execution", "Plan", "📋"),
+    
+    // 沙盒 Bash 模式 - 仅允许沙盒命令执行
+    SANDBOX("Sandbox Bash", "sandboxBashMode", "Restrict to sandboxed bash operations", "Sandbox", "🧪");
+
+    companion object {
+        fun fromCliName(cliName: String?): PermissionMode? {
+            if (cliName.isNullOrBlank()) return null
+            return entries.firstOrNull { it.cliName.equals(cliName, ignoreCase = true) }
+        }
+    }
 }
 
 /**
@@ -394,7 +418,7 @@ sealed class ContextReference {
     data class TerminalReference(
         val content: String,
         val lines: Int = 50,
-        val timestamp: Long = System.currentTimeMillis(),
+        val timestamp: Long = java.lang.System.currentTimeMillis(),
         val isError: Boolean = false,
         override val displayType: ContextDisplayType = ContextDisplayType.TAG
     ) : ContextReference() {
@@ -592,11 +616,12 @@ data class Problem(
  * - CANCELLED: 显示取消标记
  */
 enum class ToolCallStatus {
-    PENDING,   // 等待执行
-    RUNNING,   // 正在执行
-    SUCCESS,   // 执行成功
-    FAILED,    // 执行失败
-    CANCELLED  // 已取消
+    PENDING,         // 等待执行
+    WAITING_RESULT,  // 调用完成，等待结果流回
+    RUNNING,         // 正在执行
+    SUCCESS,         // 执行成功
+    FAILED,          // 执行失败
+    CANCELLED        // 已取消
 }
 
 /**
@@ -647,16 +672,27 @@ enum class ToolType {
 data class ToolCall(
     val id: String = UUID.randomUUID().toString(),
     val name: String,
-    val specificTool: com.claudecodeplus.sdk.types.SpecificToolUse? = null,  // 🎯 新增：存储具体工具类型实例
-    @Deprecated("Use specificTool property instead")
-    val toolType: ToolType = ToolType.OTHER,  // 保留旧的枚举以保持兼容性
+    val specificTool: com.claudecodeplus.sdk.types.SpecificToolUse? = null,
+    val toolType: ToolType = ToolType.OTHER,
     val displayName: String = name,
-    val parameters: Map<String, Any> = emptyMap(),
+    val rawInput: JsonElement? = null,
+    val parameters: Map<String, Any?> = emptyMap(),
     val status: ToolCallStatus = ToolCallStatus.PENDING,
     val result: ToolResult? = null,
-    val startTime: Long = System.currentTimeMillis(),
-    val endTime: Long? = null
+    val resultEntries: List<ToolResultEntry> = emptyList(),
+    val startTime: Long = java.lang.System.currentTimeMillis(),
+    val endTime: Long? = null,
+    val assistantMessageId: String? = null,
+    val sequenceIndex: Int = 0,
+    val displayData: ToolDisplayData? = null
 )
+data class ToolResultEntry(
+    val toolUseId: String,
+    val rawContent: JsonElement?,
+    val isError: Boolean = false,
+    val receivedAt: Long = java.lang.System.currentTimeMillis()
+)
+
 
 /**
  * 消息时间线元素 - 按时间顺序排列的消息组件
@@ -698,7 +734,7 @@ sealed class MessageTimelineItem {
      */
     data class ContentItem(
         val content: String,
-        override val timestamp: Long = System.currentTimeMillis()
+        override val timestamp: Long = java.lang.System.currentTimeMillis()
     ) : MessageTimelineItem()
     
     /**
@@ -713,9 +749,34 @@ sealed class MessageTimelineItem {
     data class StatusItem(
         val status: String,
         val isStreaming: Boolean = false,
-        override val timestamp: Long = System.currentTimeMillis()
+        override val timestamp: Long = java.lang.System.currentTimeMillis()
     ) : MessageTimelineItem()
 }
+sealed class MessagePiece {
+    abstract val timestamp: Long
+
+    data class Text(
+        val text: String,
+        override val timestamp: Long = java.lang.System.currentTimeMillis()
+    ) : MessagePiece()
+
+    data class ToolCallPiece(
+        val toolCall: ToolCall,
+        override val timestamp: Long = toolCall.startTime
+    ) : MessagePiece()
+
+    data class ToolResultPiece(
+        val result: ToolResultEntry,
+        override val timestamp: Long = result.receivedAt
+    ) : MessagePiece()
+
+    data class Status(
+        val status: String,
+        val isStreaming: Boolean = false,
+        override val timestamp: Long = java.lang.System.currentTimeMillis()
+    ) : MessagePiece()
+}
+
 
 /**
  * 工具执行结果 - 封装工具执行的输出
@@ -801,58 +862,85 @@ sealed class ToolResult {
     ) : ToolResult()
 }
 
-/**
- * 增强的消息模型 - 核心消息数据结构
- * 
- * 这是整个聊天系统的核心数据结构，封装了一条完整消息的所有信息。
- * 支持流式更新、工具调用、上下文引用等高级特性。
- * 
- * @param id 消息唯一标识符
- * @param role 消息角色
- * @param content 消息内容
- * @param timestamp 时间戳
- * @param contexts 上下文引用列表
- * @param toolCalls 工具调用列表
- * @param model 使用的 AI 模型
- * @param status 消息状态
- * @param isStreaming 是否正在流式传输
- * @param isError 是否为错误消息
- * @param orderedElements 按时间顺序排列的元素
- * @param tokenUsage Token 使用统计
- * @param isCompactSummary 是否为压缩摘要
- */
-data class
-EnhancedMessage(
-    val id: String = UUID.randomUUID().toString(),
-    val role: MessageRole,
+sealed class ToolDisplayData {
+    data class FileRead(
+        val filePath: String,
+        val offset: Int? = null,
+        val limit: Int? = null
+    ) : ToolDisplayData()
+
+    data class FileWrite(
+        val filePath: String,
+        val contentLength: Int
+    ) : ToolDisplayData()
+
+    data class FileEdit(
+        val filePath: String,
+        val oldContent: String,
+        val newContent: String,
+        val replaceAll: Boolean
+    ) : ToolDisplayData()
+
+    data class MultiEdit(
+        val filePath: String,
+        val edits: List<MultiEditToolUse.EditOperation>
+    ) : ToolDisplayData()
+
+    data class TodoBoard(
+        val todos: List<TodoItemData>
+    ) : ToolDisplayData()
+
+    data class Command(
+        val command: String,
+        val description: String? = null
+    ) : ToolDisplayData()
+
+    data class FileSearch(
+        val pattern: String,
+        val root: String? = null
+    ) : ToolDisplayData()
+
+    data class WebRequest(
+        val url: String,
+        val prompt: String? = null
+    ) : ToolDisplayData()
+}data class TodoItemData(
     val content: String,
-    val timestamp: Long = System.currentTimeMillis(),
-    val contexts: List<ContextReference> = emptyList(),      // 上下文引用
-    val toolCalls: List<ToolCall> = emptyList(),            // 工具调用
-    val model: AiModel? = null,                              // 使用的模型
-    val status: MessageStatus = MessageStatus.COMPLETE,       // 消息状态
-    val isStreaming: Boolean = false,                        // 流式传输状态
-    val isError: Boolean = false,                            // 错误标记
-    val orderedElements: List<MessageTimelineItem> = emptyList(), // 有序元素
-    val tokenUsage: TokenUsage? = null,                      // Token 使用情况
-    val isCompactSummary: Boolean = false                    // 压缩摘要标记
-) {
-    /**
-     * 向后兼容属性
-     * 保留旧版本中使用的 modelName 属性
-     */
+    val status: String,
+    val activeForm: String? = null
+)
+
+
+
+
+
+/**
+ * 增强的消息模型 - 基于角色的密封层级
+ *
+ * 将 SDK 的消息类型映射到 UI 层的强类型模型：
+ * - User: 用户输入
+ * - Assistant: 助手输出（含工具调用）
+ * - System: 系统信息、模型切换、压缩提示
+ * - Result: 会话结果统计
+ * - Error: 错误提示
+ * - Summary: 摘要消息
+ */
+sealed class EnhancedMessage {
+    abstract val id: String
+    abstract val role: MessageRole
+    abstract val content: String
+    abstract val timestamp: Long
+    abstract val contexts: List<ContextReference>
+    abstract val pieces: List<MessagePiece>
+    abstract val model: AiModel?
+    abstract val status: MessageStatus
+    abstract val isStreaming: Boolean
+    abstract val isError: Boolean
+    abstract val tokenUsage: TokenUsage?
+    abstract val isCompactSummary: Boolean
+
     val modelName: String? get() = model?.cliName
-    
-    /**
-     * Token 使用信息 - 统计 API 调用的 Token 消耗
-     * 
-     * 用于跟踪和显示每次对话的 Token 使用情况。
-     * 
-     * @param inputTokens 输入 Token 数
-     * @param outputTokens 输出 Token 数
-     * @param cacheCreationTokens 缓存创建 Token 数
-     * @param cacheReadTokens 缓存读取 Token 数
-     */
+
     data class TokenUsage(
         val inputTokens: Int,
         val outputTokens: Int,
@@ -861,119 +949,233 @@ EnhancedMessage(
     ) {
         val totalTokens: Int get() = inputTokens + outputTokens
     }
-    
-    // === 基于工具名称的访问方法 ===
 
-    /**
-     * 获取指定名称的工具调用
-     */
-    fun getToolCallsByName(toolName: String): List<ToolCall> {
-        return toolCalls.filter { it.name == toolName }
-    }
-
-    /**
-     * 获取第一个指定名称的工具调用
-     */
-    fun getFirstToolCallByName(toolName: String): ToolCall? {
-        return toolCalls.firstOrNull { it.name == toolName }
-    }
-
-    /**
-     * 检查是否包含指定名称的工具调用
-     */
-    fun hasToolCallByName(toolName: String): Boolean {
-        return toolCalls.any { it.name == toolName }
-    }
-    
-    /**
-     * 获取所有读取文件的工具调用
-     */
-    fun getFileReadToolCalls(): List<ToolCall> {
-        return getToolCallsByName("Read")
-    }
-
-    /**
-     * 获取所有文件编辑的工具调用
-     */
-    fun getFileEditToolCalls(): List<ToolCall> {
-        return toolCalls.filter {
-            it.name in listOf("Edit", "Write", "MultiEdit")
+    val toolCalls: List<ToolCall>
+        get() = pieces.mapNotNull { piece ->
+            when (piece) {
+                is MessagePiece.ToolCallPiece -> piece.toolCall
+                else -> null
+            }
         }
-    }
 
-    /**
-     * 获取所有Bash命令执行的工具调用
-     */
-    fun getBashToolCalls(): List<ToolCall> {
-        return getToolCallsByName("Bash")
-    }
-
-    /**
-     * 获取所有Web相关的工具调用
-     */
-    fun getWebToolCalls(): List<ToolCall> {
-        return toolCalls.filter {
-            it.name in listOf("WebFetch", "WebSearch")
+    val orderedElements: List<MessageTimelineItem>
+        get() = pieces.mapNotNull { piece ->
+            when (piece) {
+                is MessagePiece.Text -> MessageTimelineItem.ContentItem(piece.text, piece.timestamp)
+                is MessagePiece.ToolCallPiece -> MessageTimelineItem.ToolCallItem(piece.toolCall, piece.timestamp)
+                is MessagePiece.ToolResultPiece -> piece.result.rawContent?.let { raw ->
+                    jsonElementToString(raw)?.takeIf { it.isNotBlank() }?.let {
+                        MessageTimelineItem.ContentItem(it, piece.timestamp)
+                    }
+                }
+                is MessagePiece.Status -> MessageTimelineItem.StatusItem(piece.status, piece.isStreaming, piece.timestamp)
+            }
         }
+
+    data class User(
+        override val id: String = UUID.randomUUID().toString(),
+        override val content: String,
+        override val timestamp: Long = java.lang.System.currentTimeMillis(),
+        override val contexts: List<ContextReference> = emptyList(),
+        override val pieces: List<MessagePiece> = defaultPieces(content, timestamp),
+        override val model: AiModel? = null,
+        override val status: MessageStatus = MessageStatus.COMPLETE,
+        override val isStreaming: Boolean = false,
+        override val isError: Boolean = false,
+        override val tokenUsage: TokenUsage? = null,
+        override val isCompactSummary: Boolean = false,
+        val rawInput: JsonElement? = null
+    ) : EnhancedMessage() {
+        override val role: MessageRole = MessageRole.USER
     }
 
-    /**
-     * 获取所有任务管理的工具调用
-     */
-    fun getTaskManagementToolCalls(): List<ToolCall> {
-        return toolCalls.filter {
-            it.name in listOf("Task", "TodoWrite")
-        }
+    data class Assistant(
+        override val id: String = UUID.randomUUID().toString(),
+        override val content: String,
+        override val timestamp: Long = java.lang.System.currentTimeMillis(),
+        override val contexts: List<ContextReference> = emptyList(),
+        override val pieces: List<MessagePiece> = defaultPieces(content, timestamp),
+        override val model: AiModel? = null,
+        override val status: MessageStatus = MessageStatus.COMPLETE,
+        override val isStreaming: Boolean = false,
+        override val isError: Boolean = false,
+        override val tokenUsage: TokenUsage? = null,
+        override val isCompactSummary: Boolean = false,
+        val rawBlocks: JsonElement? = null
+    ) : EnhancedMessage() {
+        override val role: MessageRole = MessageRole.ASSISTANT
     }
 
-    /**
-     * 获取所有MCP工具调用
-     */
-    fun getMcpToolCalls(): List<ToolCall> {
-        return toolCalls.filter { it.name.contains("mcp__") }
+    data class System(
+        override val id: String = UUID.randomUUID().toString(),
+        override val content: String,
+        override val timestamp: Long = java.lang.System.currentTimeMillis(),
+        override val contexts: List<ContextReference> = emptyList(),
+        override val pieces: List<MessagePiece> = defaultPieces(content, timestamp),
+        override val model: AiModel? = null,
+        override val status: MessageStatus = MessageStatus.COMPLETE,
+        override val isStreaming: Boolean = false,
+        override val isError: Boolean = false,
+        override val tokenUsage: TokenUsage? = null,
+        override val isCompactSummary: Boolean = false,
+        val subtype: String? = null,
+        val rawData: JsonElement? = null
+    ) : EnhancedMessage() {
+        override val role: MessageRole = MessageRole.SYSTEM
     }
-    
-    /**
-     * 检查是否为纯文本消息（无工具调用）
-     */
-    fun isPlainTextMessage(): Boolean {
-        return toolCalls.isEmpty()
+
+    data class Result(
+        override val id: String = UUID.randomUUID().toString(),
+        override val content: String,
+        override val timestamp: Long = java.lang.System.currentTimeMillis(),
+        override val contexts: List<ContextReference> = emptyList(),
+        override val pieces: List<MessagePiece> = defaultPieces(content, timestamp),
+        override val model: AiModel? = null,
+        override val status: MessageStatus = MessageStatus.COMPLETE,
+        override val isStreaming: Boolean = false,
+        override val isError: Boolean = false,
+        override val tokenUsage: TokenUsage? = null,
+        override val isCompactSummary: Boolean = false,
+        val durationMs: Long? = null,
+        val apiDurationMs: Long? = null,
+        val numTurns: Int? = null,
+        val totalCostUsd: Double? = null,
+        val resultSubtype: String? = null,
+        val rawResult: JsonElement? = null
+    ) : EnhancedMessage() {
+        override val role: MessageRole = MessageRole.SYSTEM
     }
-    
-    /**
-     * 检查是否包含工具调用
-     */
-    fun hasToolCalls(): Boolean {
-        return toolCalls.isNotEmpty()
+
+    data class Error(
+        override val id: String = UUID.randomUUID().toString(),
+        override val content: String,
+        override val timestamp: Long = java.lang.System.currentTimeMillis(),
+        override val contexts: List<ContextReference> = emptyList(),
+        override val pieces: List<MessagePiece> = defaultPieces(content, timestamp),
+        override val model: AiModel? = null,
+        override val status: MessageStatus = MessageStatus.FAILED,
+        override val isStreaming: Boolean = false,
+        override val isError: Boolean = true,
+        override val tokenUsage: TokenUsage? = null,
+        override val isCompactSummary: Boolean = false,
+        val throwable: Throwable? = null
+    ) : EnhancedMessage() {
+        override val role: MessageRole = MessageRole.ERROR
     }
-    
-    /**
-     * 获取运行中的工具调用
-     */
-    fun getRunningToolCalls(): List<ToolCall> {
-        return toolCalls.filter { it.status == ToolCallStatus.RUNNING }
+
+    data class Summary(
+        override val id: String = UUID.randomUUID().toString(),
+        override val content: String,
+        override val timestamp: Long = java.lang.System.currentTimeMillis(),
+        override val contexts: List<ContextReference> = emptyList(),
+        override val pieces: List<MessagePiece> = defaultPieces(content, timestamp),
+        override val model: AiModel? = null,
+        override val status: MessageStatus = MessageStatus.COMPLETE,
+        override val isStreaming: Boolean = false,
+        override val isError: Boolean = false,
+        override val tokenUsage: TokenUsage? = null,
+        override val isCompactSummary: Boolean = true,
+        val leafUuid: String? = null
+    ) : EnhancedMessage() {
+        override val role: MessageRole = MessageRole.SYSTEM
     }
-    
-    /**
-     * 获取已完成的工具调用
-     */
-    fun getCompletedToolCalls(): List<ToolCall> {
-        return toolCalls.filter { it.status == ToolCallStatus.SUCCESS }
-    }
-    
-    /**
-     * 获取失败的工具调用
-     */
-    fun getFailedToolCalls(): List<ToolCall> {
-        return toolCalls.filter { it.status == ToolCallStatus.FAILED }
-    }
-    
-    /**
-     * 安全地获取工具参数
-     */
-    fun ToolCall.getParameter(key: String): Any? {
-        return parameters[key]
-    }
+}
+
+private fun defaultPieces(content: String, timestamp: Long): List<MessagePiece> {
+    return if (content.isBlank()) emptyList() else listOf(MessagePiece.Text(content, timestamp))
+}
+
+fun EnhancedMessage.copy(
+    id: String = this.id,
+    content: String = this.content,
+    timestamp: Long = this.timestamp,
+    contexts: List<ContextReference> = this.contexts,
+    pieces: List<MessagePiece> = this.pieces,
+    model: AiModel? = this.model,
+    status: MessageStatus = this.status,
+    isStreaming: Boolean = this.isStreaming,
+    isError: Boolean = this.isError,
+    tokenUsage: EnhancedMessage.TokenUsage? = this.tokenUsage,
+    isCompactSummary: Boolean = this.isCompactSummary
+): EnhancedMessage = when (this) {
+    is EnhancedMessage.User -> this.copy(
+        id = id,
+        content = content,
+        timestamp = timestamp,
+        contexts = contexts,
+        pieces = pieces,
+        model = model,
+        status = status,
+        isStreaming = isStreaming,
+        isError = isError,
+        tokenUsage = tokenUsage,
+        isCompactSummary = isCompactSummary
+    )
+    is EnhancedMessage.Assistant -> this.copy(
+        id = id,
+        content = content,
+        timestamp = timestamp,
+        contexts = contexts,
+        pieces = pieces,
+        model = model,
+        status = status,
+        isStreaming = isStreaming,
+        isError = isError,
+        tokenUsage = tokenUsage,
+        isCompactSummary = isCompactSummary
+    )
+    is EnhancedMessage.System -> this.copy(
+        id = id,
+        content = content,
+        timestamp = timestamp,
+        contexts = contexts,
+        pieces = pieces,
+        model = model,
+        status = status,
+        isStreaming = isStreaming,
+        isError = isError,
+        tokenUsage = tokenUsage,
+        isCompactSummary = isCompactSummary
+    )
+    is EnhancedMessage.Result -> this.copy(
+        id = id,
+        content = content,
+        timestamp = timestamp,
+        contexts = contexts,
+        pieces = pieces,
+        model = model,
+        status = status,
+        isStreaming = isStreaming,
+        isError = isError,
+        tokenUsage = tokenUsage,
+        isCompactSummary = isCompactSummary
+    )
+    is EnhancedMessage.Error -> this.copy(
+        id = id,
+        content = content,
+        timestamp = timestamp,
+        contexts = contexts,
+        pieces = pieces,
+        model = model,
+        status = status,
+        isStreaming = isStreaming,
+        isError = isError,
+        tokenUsage = tokenUsage,
+        isCompactSummary = isCompactSummary
+    )
+    is EnhancedMessage.Summary -> this.copy(
+        id = id,
+        content = content,
+        timestamp = timestamp,
+        contexts = contexts,
+        pieces = pieces,
+        model = model,
+        status = status,
+        isStreaming = isStreaming,
+        isError = isError,
+        tokenUsage = tokenUsage,
+        isCompactSummary = isCompactSummary
+    )
 }
 
 /**
@@ -1083,3 +1285,13 @@ data class FolderContext(
     val totalSize: Long,
     val files: List<FileContext>
 )
+private fun jsonElementToString(element: JsonElement?): String? {
+    if (element == null || element is JsonNull) return null
+    return when (element) {
+        is JsonPrimitive -> element.content
+        is JsonArray -> element.mapNotNull { jsonElementToString(it) }
+            .joinToString(separator = "\n")
+            .takeIf { it.isNotBlank() }
+        is JsonObject -> element.toString()
+    }
+}

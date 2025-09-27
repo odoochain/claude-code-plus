@@ -63,6 +63,7 @@ private fun JumpingDot(
 ) {
     val infiniteTransition = rememberInfiniteTransition()
     
+    @Suppress("DEPRECATION")
     val offsetY by infiniteTransition.animateFloat(
         initialValue = 0f,
         targetValue = 0f,
@@ -70,7 +71,7 @@ private fun JumpingDot(
             animation = keyframes {
                 durationMillis = animationDuration
                 0f at 0 with LinearEasing
-                -jumpHeight.value at animationDuration / 2 with FastOutSlowInEasing
+                (-jumpHeight.value) at (animationDuration / 2) with FastOutSlowInEasing
                 0f at animationDuration with LinearEasing
             },
             repeatMode = RepeatMode.Restart,

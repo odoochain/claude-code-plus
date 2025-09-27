@@ -6,14 +6,16 @@
 
 package com.claudecodeplus.ui.jewel.components
 
-import androidx.compose.foundation.text.ClickableText
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.runtime.*
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.*
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.sp
 import org.jetbrains.jewel.foundation.theme.JewelTheme
+import org.jetbrains.jewel.ui.component.Text
 
 /**
  * 内联引用信息
@@ -187,19 +189,24 @@ fun ClickableInlineText(
     val annotatedText = remember(displayText, references) {
         createAnnotatedStringWithReferences(text, onReferenceClick)
     }
-    
-    ClickableText(
+
+    var textLayoutResult by remember { mutableStateOf<TextLayoutResult?>(null) }
+
+    Text(
         text = annotatedText,
         style = style.copy(color = JewelTheme.globalColors.text.normal),
-        onClick = { offset ->
-            // 查找点击位置对应的引用
-            references.forEach { reference ->
-                if (offset >= reference.startIndex && offset < reference.endIndex) {
-                    onReferenceClick(reference)
+        modifier = modifier.pointerInput(annotatedText) {
+            detectTapGestures { position ->
+                val layoutResult = textLayoutResult ?: return@detectTapGestures
+                val offset = layoutResult.getOffsetForPosition(position)
+                references.forEach { reference ->
+                    if (offset in reference.startIndex until reference.endIndex) {
+                        onReferenceClick(reference)
+                    }
                 }
             }
         },
-        modifier = modifier
+        onTextLayout = { textLayoutResult = it }
     )
 }
 

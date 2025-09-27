@@ -82,8 +82,7 @@ class MessageProcessor {
                     ProcessResult.Updated(
                         currentMessage.copy(
                             content = responseBuilder.toString(),
-                            toolCalls = toolCalls.toList(),
-                            orderedElements = elements.toList()
+                            pieces = elements.toMessagePieces()
                         )
                     )
                 } ?: ProcessResult.NoChange
@@ -114,12 +113,19 @@ class MessageProcessor {
                         null
                     }
                     
+                    val parameters = (toolInput as? Map<*, *>)
+                        ?.mapNotNull { (key, value) ->
+                            (key as? String)?.let { it to value }
+                        }
+                        ?.toMap()
+                        ?: emptyMap()
+
                     val toolCall = ToolCall(
                         id = toolCallId,
                         name = toolName,
                         toolType = ToolType.OTHER, // 使用默认工具类型
                         displayName = toolName,
-                        parameters = toolInput as? Map<String, Any> ?: emptyMap(),
+                        parameters = parameters,
                         status = ToolCallStatus.RUNNING,
                         startTime = System.currentTimeMillis()
                     )
@@ -136,8 +142,7 @@ class MessageProcessor {
                     ProcessResult.Updated(
                         currentMessage.copy(
                             content = responseBuilder.toString(),
-                            toolCalls = toolCalls.toList(),
-                            orderedElements = elements.toList()
+                            pieces = elements.toMessagePieces()
                         )
                     )
                 } else {
@@ -192,8 +197,7 @@ class MessageProcessor {
                         ProcessResult.Updated(
                             currentMessage.copy(
                                 content = responseBuilder.toString(),
-                                toolCalls = toolCalls.toList(),
-                                orderedElements = elements.toList()
+                                pieces = elements.toMessagePieces()
                             )
                         )
                     } else {
@@ -223,8 +227,7 @@ class MessageProcessor {
                 ProcessResult.Complete(
                     currentMessage.copy(
                         content = responseBuilder.toString(),
-                        toolCalls = toolCalls.toList(),
-                        orderedElements = elements.toList(),
+                        pieces = elements.toMessagePieces(),
                         status = MessageStatus.COMPLETE,
                         isStreaming = false
                     )
@@ -244,7 +247,15 @@ class MessageProcessor {
             }
         }
     }
-    
+
+    private fun List<MessageTimelineItem>.toMessagePieces(): List<MessagePiece> = mapNotNull { item ->
+        when (item) {
+            is MessageTimelineItem.ContentItem -> MessagePiece.Text(item.content, item.timestamp)
+            is MessageTimelineItem.ToolCallItem -> MessagePiece.ToolCallPiece(item.toolCall, item.timestamp)
+            is MessageTimelineItem.StatusItem -> MessagePiece.Status(item.status, item.isStreaming, item.timestamp)
+        }
+    }
+
     /**
      * 处理结果
      */

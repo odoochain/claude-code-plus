@@ -208,18 +208,26 @@ class ClaudeSessionManager {
     }
     
     private fun extractMessageText(message: ClaudeSessionMessage?): String? {
-        if (message == null || message.message == null) return null
-        
-        return when (val content = message.message.content) {
-            is String -> content.take(100)
-            is List<*> -> {
-                content.filterIsInstance<Map<*, *>>()
-                    .firstOrNull { it["type"] == "text" }
-                    ?.get("text")
-                    ?.let { it as? String }
-                    ?.take(100)
+        if (message == null) return null
+
+        val contentElement = message.message.content ?: return null
+
+        return when (contentElement) {
+            is JsonNull -> null
+            is JsonPrimitive -> contentElement.content.take(100)
+            is JsonArray -> contentElement
+                .mapNotNull { element ->
+                    if (element is JsonObject && element["type"]?.jsonPrimitive?.content == "text") {
+                        element["text"]?.jsonPrimitive?.content
+                    } else null
+                }
+                .firstOrNull()
+                ?.take(100)
+            is JsonObject -> if (contentElement["type"]?.jsonPrimitive?.content == "text") {
+                contentElement["text"]?.jsonPrimitive?.content?.take(100)
+            } else {
+                null
             }
-            else -> null
         }
     }
     

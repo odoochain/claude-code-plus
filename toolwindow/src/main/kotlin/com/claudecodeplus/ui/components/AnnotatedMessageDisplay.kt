@@ -6,11 +6,12 @@
 
 package com.claudecodeplus.ui.jewel.components
 
-import androidx.compose.foundation.text.ClickableText
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.layout.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.unit.dp
@@ -49,21 +50,29 @@ fun AnnotatedMessageDisplay(
     ) {
         // 消息内容
         SelectionContainer {
-            ClickableText(
+            var textLayoutResult by remember { mutableStateOf<TextLayoutResult?>(null) }
+
+            Text(
                 text = annotatedText,
                 style = JewelTheme.defaultTextStyle.copy(
                     fontSize = 13.sp,
                     lineHeight = 18.sp
                 ),
-                onClick = { offset ->
-                    handleTextClick(
-                        annotatedText = annotatedText,
-                        offset = offset,
-                        uriHandler = uriHandler,
-                        onContextClick = onContextClick
-                    )
-                },
-                modifier = Modifier.fillMaxWidth()
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .pointerInput(annotatedText) {
+                        detectTapGestures { position ->
+                            val layoutResult = textLayoutResult ?: return@detectTapGestures
+                            val offset = layoutResult.getOffsetForPosition(position)
+                            handleTextClick(
+                                annotatedText = annotatedText,
+                                offset = offset,
+                                uriHandler = uriHandler,
+                                onContextClick = onContextClick
+                            )
+                        }
+                    },
+                onTextLayout = { textLayoutResult = it }
             )
         }
         

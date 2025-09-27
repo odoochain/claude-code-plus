@@ -97,6 +97,7 @@ private fun IndeterminateProgress(
     val infiniteTransition = rememberInfiniteTransition()
     
     // 进度条位置动画
+    @Suppress("DEPRECATION")
     val firstLineHead by infiniteTransition.animateFloat(
         initialValue = 0f,
         targetValue = 1f,
@@ -109,6 +110,7 @@ private fun IndeterminateProgress(
         )
     )
     
+    @Suppress("DEPRECATION")
     val firstLineTail by infiniteTransition.animateFloat(
         initialValue = 0f,
         targetValue = 1f,
@@ -116,7 +118,7 @@ private fun IndeterminateProgress(
             animation = keyframes {
                 durationMillis = animationDuration
                 0f at 0 with FastOutSlowInEasing
-                0f at animationDuration * 3 / 10 with FastOutSlowInEasing
+                0f at (animationDuration * 3 / 10) with FastOutSlowInEasing
                 1f at animationDuration
             }
         )

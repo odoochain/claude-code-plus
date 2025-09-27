@@ -12,6 +12,7 @@ import androidx.compose.foundation.hoverable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
@@ -33,8 +34,7 @@ import com.claudecodeplus.ui.jewel.components.tools.*
 import com.claudecodeplus.ui.jewel.components.tools.output.*
 import com.claudecodeplus.ui.jewel.components.tools.EnhancedTodoDisplay
 import com.claudecodeplus.ui.jewel.components.tools.TypedToolCallDisplay
-import com.claudecodeplus.sdk.types.TodoWriteToolUse
-import com.claudecodeplus.sdk.types.TaskToolUse
+import com.claudecodeplus.sdk.types.*
 import org.jetbrains.jewel.foundation.theme.JewelTheme
 import org.jetbrains.jewel.ui.component.*
 import org.jetbrains.jewel.ui.component.styling.TooltipStyle
@@ -46,6 +46,11 @@ import kotlinx.coroutines.delay
 import com.claudecodeplus.ui.services.stringResource
 import com.claudecodeplus.ui.services.formatStringResource
 import com.claudecodeplus.ui.services.StringResources
+import kotlinx.serialization.json.*
+import com.claudecodeplus.ui.models.ToolDisplayData
+import com.claudecodeplus.ui.models.ToolResultEntry
+import com.claudecodeplus.ui.models.TodoItemData
+import com.claudecodeplus.sdk.types.TodoWriteToolUse
 
 /**
  * 紧凑的工具调用显示组件
@@ -100,11 +105,9 @@ private fun CompactToolCallItem(
         toolCall.result,
         toolCall.specificTool
     ) {
-        shouldShowToolDetails(toolCall)
+        shouldShowToolDetails(toolCall, ideIntegration != null)
     }
     var expanded by remember(toolCall.id, isExpanded) {
-        mutableStateOf(isExpanded ?: defaultExpanded)
-    }
         mutableStateOf(isExpanded ?: defaultExpanded)
     }
     val interactionSource = remember { MutableInteractionSource() }
@@ -121,169 +124,88 @@ private fun CompactToolCallItem(
     LaunchedEffect(expanded) {
         delay(100)  // 简单防抖
         onExpandedChange?.invoke(toolCall.id, expanded)
+    }
+
     LaunchedEffect(canShowInlineDetails, ideIntegration) {
         if (!canShowInlineDetails && ideIntegration != null && expanded) {
             expanded = false
         }
     }
+    val accentColor = remember(toolCall.id, toolCall.name, toolCall.specificTool) {
+        getToolAccentColor(toolCall)
     }
-    
-    // 背景色动画（更平滑的过渡）
     val backgroundColor by animateColorAsState(
         targetValue = when {
-            expanded -> JewelTheme.globalColors.panelBackground.copy(alpha = 0.4f)
-            isHovered -> JewelTheme.globalColors.panelBackground.copy(alpha = 0.2f)
+            expanded -> accentColor.copy(alpha = 0.22f)
+            isHovered -> accentColor.copy(alpha = 0.12f)
             else -> JewelTheme.globalColors.panelBackground.copy(alpha = 0.05f)
         },
         animationSpec = tween(200, easing = EaseInOut),
         label = "background_color"
     )
-    
-    Column(
+    @Suppress("DEPRECATION")
+    val clipboardManager = LocalClipboardManager.current
+    val copyText = remember(toolCall) { gatherCopyText(toolCall) }
+    val cardClickEnabled = canShowInlineDetails || ideIntegration == null
+
+    Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(3.dp))  // 减少圆角半径
+            .height(IntrinsicSize.Min)
+            .clip(RoundedCornerShape(6.dp))
             .background(backgroundColor)
-            .hoverable(interactionSource)
+            .hoverable(interactionSource),
+        verticalAlignment = Alignment.Top
     ) {
-        // 紧凑的单行显示
-        Row(
+        Box(
             modifier = Modifier
-                .fillMaxWidth()
-                .heightIn(min = 32.dp)  // 确保最小点击高度
-                .clickable(
-                    interactionSource = interactionSource,
-                    indication = null,  // 使用hover效果替代ripple
-                    onClick = {
-                        // 尝试使用 IDE 集成处理工具点击
-                        val handled = if (ideIntegration != null) {
-                            try {
-                                ideIntegration.handleToolClick(toolCall)
-                            } catch (e: Exception) {
-                                false
-                            }
-                        } else {
+                .width(4.dp)
+                .fillMaxHeight()
+                .background(accentColor)
+        )
+
+        Column(
+            modifier = Modifier
+                .weight(1f)
+                .padding(horizontal = 12.dp, vertical = 10.dp)
+        ) {
+            ToolCallHeader(
+                toolCall = toolCall,
+                accentColor = accentColor,
+                expanded = expanded,
+                canToggle = cardClickEnabled,
+                canShowInlineDetails = canShowInlineDetails,
+                onToggle = {
+                    val handled = ideIntegration?.let {
+                        try {
+                            it.handleToolClick(toolCall)
+                        } catch (_: Exception) {
                             false
                         }
+                    } ?: false
+                    if (!handled && cardClickEnabled) {
+                        expanded = !expanded
+                    }
+                },
+                onIdeAction = {
+                    ideIntegration?.handleToolClick(toolCall)
+                },
+                copyText = copyText,
+                onCopy = {
+                    if (copyText.isNotBlank()) {
+                        clipboardManager.setText(AnnotatedString(copyText))
+                    }
+                }
+            )
 
-                        if (!handled) {
-                            if (canShowInlineDetails || ideIntegration == null) {
-                                expanded = !expanded
-                            }
-                            expanded = !expanded
-                        }
-                    }
+            if (expanded && (canShowInlineDetails || ideIntegration == null)) {
+                Spacer(modifier = Modifier.height(8.dp))
+                ToolCallDetails(
+                    toolCall = toolCall,
+                    ideIntegration = ideIntegration,
+                    accentColor = accentColor
                 )
-                .padding(horizontal = 6.dp, vertical = 4.dp),  // 增加内边距提升点击体验
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            // 左侧内容
-            Row(
-                modifier = Modifier.weight(1f),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                // 工具图标
-                Text(
-                    text = getToolIcon(toolCall),
-                    style = JewelTheme.defaultTextStyle.copy(
-                        fontSize = 12.sp,  // 减少图标大小
-                        lineHeight = 12.sp  // 减少行高
-                    )
-                )
-                
-                // 工具名称和参数（单行紧凑显示）
-                Row(
-                    modifier = Modifier.weight(1f),
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    // 工具调用标题行，格式：?? ToolName: parameter_value
-                    val inlineDisplay = getInlineToolDisplay(toolCall)
-                    Text(
-                        text = inlineDisplay,
-                        style = JewelTheme.defaultTextStyle.copy(
-                            fontSize = 11.sp,  // 进一步减少字体大小
-                            color = JewelTheme.globalColors.text.normal,
-                            fontWeight = androidx.compose.ui.text.font.FontWeight.Medium,
-                            lineHeight = 11.sp  // 设置行高等于字体大小，减少行间距
-                        ),
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
             }
-            
-            // 右侧状态指示器
-            Row(
-                horizontalArrangement = Arrangement.spacedBy(4.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                // 简化状态指示器（避免StackOverflow）
-                                Text(
-                    text = when (toolCall.status) {
-                        ToolCallStatus.PENDING -> "待"
-                        ToolCallStatus.RUNNING -> "执行"
-                        ToolCallStatus.SUCCESS -> "成功"
-                        ToolCallStatus.FAILED -> "失败"
-                        ToolCallStatus.CANCELLED -> "取消"
-                    },
-                    style = JewelTheme.defaultTextStyle.copy(fontSize = 9.sp)
-                )
-                
-                // 简化的展开/折叠图标
-                Box(
-                    modifier = Modifier
-                        .size(12.dp)
-                        .padding(1.dp),
-                    contentAlignment = Alignment.Center
-                ) {
-                    AnimatedContent(
-                        targetState = expanded,
-                        transitionSpec = {
-                            scaleIn(animationSpec = tween(200)) + fadeIn() togetherWith
-                            scaleOut(animationSpec = tween(200)) + fadeOut()
-                        },
-                        label = "expand_icon"
-                    ) { isExpanded ->
-                                                Text(
-                            text = if (isExpanded) "▼" else "▶",
-                            style = JewelTheme.defaultTextStyle.copy(
-                                fontSize = 10.sp,
-                                color = JewelTheme.globalColors.text.normal.copy(alpha = 0.6f),
-                                lineHeight = 10.sp
-                            )
-                        )
-                    }
-                }
-            }
-        }
-        
-        // 展开的详细内容 - ?? 优化动画性能，使用 animateContentSize
-        AnimatedVisibility(
-            visible = expanded && (canShowInlineDetails || ideIntegration == null),
-            enter = expandVertically(
-                animationSpec = spring(
-                    dampingRatio = Spring.DampingRatioNoBouncy,
-                    stiffness = Spring.StiffnessMedium
-                )
-            ) + fadeIn(
-                animationSpec = tween(300, delayMillis = 50)
-            ),
-            exit = shrinkVertically(
-                animationSpec = spring(
-                    dampingRatio = Spring.DampingRatioNoBouncy,
-                    stiffness = Spring.StiffnessMedium
-                )
-            ) + fadeOut(
-                animationSpec = tween(200)
-            )
-        ) {
-            ToolCallDetails(
-                toolCall = toolCall,
-                ideIntegration = ideIntegration
-            )
         }
     }
 }
@@ -294,175 +216,594 @@ private fun CompactToolCallItem(
 @Composable
 private fun ToolCallDetails(
     toolCall: ToolCall,
-    ideIntegration: com.claudecodeplus.ui.services.IdeIntegration?
+    ideIntegration: com.claudecodeplus.ui.services.IdeIntegration?,
+    accentColor: Color
 ) {
-    // 判断是否需要显示详细结果
-    val shouldShowDetails = shouldShowToolDetails(toolCall)
-    
-    if (!shouldShowDetails) {
+    if (!shouldShowToolDetails(toolCall)) {
         if (ideIntegration == null) {
             GenericToolDisplay(toolCall, showDetails = true)
         }
-        // 对于不需要显示详细结果的工具，不渲染任何内容
         return
     }
-    
-    // ?? 设置最大高度为300dp（约等于视窗40%）
+
     val maxExpandHeight = 300.dp
-    
+    val scrollState = rememberScrollState()
+
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .background(JewelTheme.globalColors.panelBackground.copy(alpha = 0.05f))  // 更淡的背景
+            .background(JewelTheme.globalColors.panelBackground.copy(alpha = 0.05f))
     ) {
-        // 详细内容区域 - ?? 添加高度限制和内部滚动
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .heightIn(max = maxExpandHeight)  // 限制最大高度为视窗40%
+                .heightIn(max = maxExpandHeight)
         ) {
-            // 使用带滚动条的垂直滚动
             SelectionContainer {
                 Column(
                     modifier = Modifier
-                        .fillMaxSize()
-                        .verticalScroll(rememberScrollState())
-                        .padding(horizontal = 6.dp, vertical = 8.dp)
+                        .fillMaxWidth()
+                        .verticalScroll(scrollState)
+                        .padding(horizontal = 6.dp, vertical = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    // 根据工具调用状态显示对应内容
-                    when {
-                        // 运行中的工具调用显示进度状态
-                        toolCall.status == ToolCallStatus.RUNNING -> {
-                            Row(
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                com.claudecodeplus.ui.jewel.components.tools.JumpingDots()
-                                Text(
-                                    text = "工具执行中...",
-                                    style = JewelTheme.defaultTextStyle.copy(
-                                        fontSize = 12.sp,
-                                        color = JewelTheme.globalColors.text.normal.copy(alpha = 0.7f)
-                                    )
-                                )
-                            }
-                        }
-                        
-                        // 等待中的工具调用
-                        toolCall.status == ToolCallStatus.PENDING -> {
-                            Text(
-                                text = "? 等待执行...",
-                                style = JewelTheme.defaultTextStyle.copy(
-                                    fontSize = 12.sp,
-                                    color = JewelTheme.globalColors.text.normal.copy(alpha = 0.7f)
-                                )
-                            )
-                        }
-                        
-                        // 取消的工具调用
-                        toolCall.status == ToolCallStatus.CANCELLED -> {
-                            Text(
-                                text = "?? 工具执行已取消",
-                                style = JewelTheme.defaultTextStyle.copy(
-                                    fontSize = 12.sp,
-                                    color = JewelTheme.globalColors.text.normal.copy(alpha = 0.7f)
-                                )
-                            )
-                        }
-                        
-                        // 有结果的工具调用显示格式化结果
-                        toolCall.result != null -> {
-                            // ?? 优先使用新的类型安全展示系统
-                            if (toolCall.specificTool != null) {
-                                TypedToolCallDisplay(
-                                    toolCall = toolCall,
-                                    showDetails = true,
-                                    ideIntegration = ideIntegration
-                                )
-                            } else {
-                                // 回退到原有展示逻辑
-                                formatToolResult(toolCall)
-                            }
-                        }
-                        
-                        // 失败状态但没有结果对象的情况
-                        toolCall.status == ToolCallStatus.FAILED -> {
-                            Text(
-                                text = "? 工具执行失败",
-                                style = JewelTheme.defaultTextStyle.copy(
-                                    fontSize = 12.sp,
-                                    color = Color(0xFFFF6B6B)
-                                )
-                            )
-                        }
-                        
-                        // 其他情况显示状态
-                        else -> {
-                            Text(
-                                text = formatStringResource(StringResources.TOOL_STATUS, toolCall.status),
-                                style = JewelTheme.defaultTextStyle.copy(
-                                    fontSize = 12.sp,
-                                    color = JewelTheme.globalColors.text.normal.copy(alpha = 0.6f)
-                                )
-                            )
-                        }
+                    RenderToolStatus(toolCall)
+
+                    toolCall.displayData?.let {
+                        RenderToolDisplayData(it, toolCall, ideIntegration, accentColor)
                     }
-                } // 结束 Column
-            } // 结束 SelectionContainer
-            
-            // 复制按钮 - 浮动在右上角
-            val clipboardManager = LocalClipboardManager.current
-            Box(
-                modifier = Modifier
-                    .align(Alignment.TopEnd)
-                    .padding(6.dp)
+
+                    RenderToolResults(toolCall)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun RenderToolStatus(toolCall: ToolCall) {
+    when (toolCall.status) {
+        ToolCallStatus.RUNNING, ToolCallStatus.WAITING_RESULT -> {
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
             ) {
+                com.claudecodeplus.ui.jewel.components.tools.JumpingDots()
                 Text(
-                    text = "Copy",
+                    text = "工具执行中...",
                     style = JewelTheme.defaultTextStyle.copy(
                         fontSize = 12.sp,
                         color = JewelTheme.globalColors.text.normal.copy(alpha = 0.7f)
-                    ),
-                    modifier = Modifier
-                        .clickable {
-                            // 复制工具调用结果到剪贴板 - 只复制纯文本结果
-                            val content = buildString {
-                                toolCall.result?.let { result ->
-                                    when (result) {
-                                        is ToolResult.Success -> {
-                                            // 去除行号和格式信息，只保留纯文本内容
-                                            val cleanOutput = result.output
-                                                .lines()
-                                                .map { line ->
-                                                    // 去除行号前缀（格式如：123→ 或 123： 等）
-                                                    line.replace(Regex("^\\s*\\d+[→:→]"), "").trimStart()
-                                                }
-                                                .joinToString("\n")
-                                            append(cleanOutput)
-                                        }
-                                        is ToolResult.Failure -> {
-                                            append(result.error)
-                                        }
-                                        else -> {
-                                            // 处理其他类型的结果
-                                            val resultStr = result.toString()
-                                            val cleanResult = resultStr
-                                                .lines()
-                                                .map { line ->
-                                                    line.replace(Regex("^\\s*\\d+[→:→]"), "").trimStart()
-                                                }
-                                                .joinToString("\n")
-                                            append(cleanResult)
-                                        }
-                                    }
-                                } ?: append("无结果")
-                            }
-                            clipboardManager.setText(AnnotatedString(content))
-                        }
-                        .padding(4.dp)
+                    )
                 )
             }
         }
+        ToolCallStatus.PENDING -> {
+            Text(
+                text = "等待执行...",
+                style = JewelTheme.defaultTextStyle.copy(
+                    fontSize = 12.sp,
+                    color = JewelTheme.globalColors.text.normal.copy(alpha = 0.7f)
+                )
+            )
+        }
+        ToolCallStatus.CANCELLED -> {
+            Text(
+                text = "工具执行已取消",
+                style = JewelTheme.defaultTextStyle.copy(
+                    fontSize = 12.sp,
+                    color = JewelTheme.globalColors.text.normal.copy(alpha = 0.7f)
+                )
+            )
+        }
+        ToolCallStatus.FAILED -> {
+            if (toolCall.resultEntries.isEmpty() && toolCall.result == null) {
+                Text(
+                    text = "工具执行失败",
+                    style = JewelTheme.defaultTextStyle.copy(
+                        fontSize = 12.sp,
+                        color = Color(0xFFFF6B6B)
+                    )
+                )
+            }
+        }
+        else -> Unit
+    }
+}
+
+@Composable
+private fun RenderToolDisplayData(
+    displayData: ToolDisplayData,
+    toolCall: ToolCall,
+    ideIntegration: com.claudecodeplus.ui.services.IdeIntegration?,
+    accentColor: Color
+) {
+    val textStyle = JewelTheme.defaultTextStyle.copy(fontSize = 11.sp)
+
+    when (displayData) {
+        is ToolDisplayData.FileRead -> {
+            Text(text = "文件: ${displayData.filePath}", style = textStyle)
+            val startLine = displayData.offset?.let { it + 1 }
+            displayData.limit?.let {
+                Text(
+                    text = "范围: ${startLine ?: "?"} 行起, 共 $it 行",
+                    style = textStyle
+                )
+            }
+            if (ideIntegration?.isSupported() == true) {
+                ToolActionLink("在 IDE 中打开", accentColor) {
+                    ideIntegration.openFile(displayData.filePath, startLine, 1)
+                }
+            }
+        }
+        is ToolDisplayData.FileWrite -> {
+            Text(text = "写入文件: ${displayData.filePath}", style = textStyle)
+            Text(text = "内容长度: ${displayData.contentLength}", style = textStyle)
+            if (ideIntegration?.isSupported() == true) {
+                ToolActionLink("在 IDE 中查看", accentColor) {
+                    ideIntegration.openFile(displayData.filePath)
+                }
+            }
+        }
+        is ToolDisplayData.FileEdit -> {
+            Text(text = "编辑文件: ${displayData.filePath}", style = textStyle)
+            Text(
+                text = "替换模式: ${if (displayData.replaceAll) "全局" else "单次"}",
+                style = textStyle
+            )
+            if (ideIntegration?.isSupported() == true) {
+                ToolActionLink("在 IDE 中查看差异", accentColor) {
+                    ideIntegration.showDiff(
+                        displayData.filePath,
+                        displayData.oldContent,
+                        displayData.newContent
+                    )
+                }
+            }
+        }
+        is ToolDisplayData.MultiEdit -> {
+            Text(text = "多处编辑: ${displayData.filePath}", style = textStyle)
+            Text(text = "编辑数量: ${displayData.edits.size}", style = textStyle)
+            displayData.edits.forEachIndexed { index, edit ->
+                Text(
+                    text = "#${index + 1}: ${edit.oldString.take(60)} → ${edit.newString.take(60)}",
+                    style = textStyle.copy(fontFamily = FontFamily.Monospace),
+                    modifier = Modifier.padding(start = 8.dp)
+                )
+            }
+            if (ideIntegration?.isSupported() == true) {
+                ToolActionLink("在 IDE 中查看文件", accentColor) {
+                    ideIntegration.openFile(displayData.filePath)
+                }
+            }
+        }
+        is ToolDisplayData.TodoBoard -> {
+            val todos = displayData.todos.map {
+                TodoWriteToolUse.TodoItem(
+                    content = it.content,
+                    status = it.status,
+                    activeForm = it.activeForm ?: it.content
+                )
+            }
+            EnhancedTodoDisplay(todos = todos, modifier = Modifier.fillMaxWidth())
+        }
+        is ToolDisplayData.Command -> {
+            Text(text = "命令: ${displayData.command}", style = textStyle.copy(fontFamily = FontFamily.Monospace))
+            displayData.description?.let {
+                Text(text = "描述: $it", style = textStyle)
+            }
+        }
+        is ToolDisplayData.FileSearch -> {
+            Text(text = "搜索模式: ${displayData.pattern}", style = textStyle)
+            displayData.root?.let { Text(text = "根目录: $it", style = textStyle) }
+        }
+        is ToolDisplayData.WebRequest -> {
+            Text(text = "URL: ${displayData.url}", style = textStyle)
+            displayData.prompt?.let { Text(text = "Prompt: $it", style = textStyle) }
+        }
+    }
+}
+
+@Composable
+private fun RenderToolResults(toolCall: ToolCall) {
+    val entries = toolCall.resultEntries
+    if (toolCall.displayData is ToolDisplayData.TodoBoard) {
+        // TodoWrite 工具的详细信息已经在任务列表中展示，无需额外结果块
+        return
+    }
+    if (entries.isNotEmpty()) {
+        entries.forEachIndexed { index, entry ->
+            val header = if (entry.isError) "结果 #${index + 1}（错误）" else "结果 #${index + 1}"
+            Text(
+                text = header,
+                style = JewelTheme.defaultTextStyle.copy(
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = if (entry.isError) Color(0xFFFF6B6B) else JewelTheme.globalColors.text.normal
+                )
+            )
+            val body = formatRawContent(entry.rawContent)
+            if (body.isNotBlank()) {
+                Text(
+                    text = body,
+                    style = JewelTheme.defaultTextStyle.copy(
+                        fontSize = 11.sp,
+                        fontFamily = FontFamily.Monospace,
+                        color = JewelTheme.globalColors.text.normal.copy(alpha = 0.85f)
+                    )
+                )
+            }
+        }
+    } else {
+        toolCall.result?.let { RenderToolResultSummary(it) }
+    }
+}
+
+@Composable
+private fun RenderToolResultSummary(result: ToolResult) {
+    when (result) {
+        is ToolResult.Success -> {
+            Text(
+                text = result.output,
+                style = JewelTheme.defaultTextStyle.copy(
+                    fontSize = 11.sp,
+                    fontFamily = FontFamily.Monospace,
+                    color = JewelTheme.globalColors.text.normal.copy(alpha = 0.85f)
+                )
+            )
+        }
+        is ToolResult.Failure -> {
+            Text(
+                text = result.error,
+                style = JewelTheme.defaultTextStyle.copy(
+                    fontSize = 11.sp,
+                    color = Color(0xFFFF6B6B)
+                )
+            )
+        }
+        is ToolResult.FileReadResult -> {
+            Text(
+                text = result.content,
+                style = JewelTheme.defaultTextStyle.copy(
+                    fontSize = 11.sp,
+                    fontFamily = FontFamily.Monospace,
+                    color = JewelTheme.globalColors.text.normal.copy(alpha = 0.85f)
+                )
+            )
+        }
+        is ToolResult.FileEditResult -> {
+            Text(
+                text = "旧内容:\n${result.oldContent}",
+                style = JewelTheme.defaultTextStyle.copy(fontSize = 11.sp, fontFamily = FontFamily.Monospace),
+                color = Color(0xFFFF6B6B)
+            )
+            Spacer(modifier = Modifier.height(4.dp))
+            Text(
+                text = "新内容:\n${result.newContent}",
+                style = JewelTheme.defaultTextStyle.copy(fontSize = 11.sp, fontFamily = FontFamily.Monospace),
+                color = Color(0xFF4CAF50)
+            )
+        }
+        is ToolResult.CommandResult -> {
+            Text(
+                text = result.output,
+                style = JewelTheme.defaultTextStyle.copy(fontSize = 11.sp, fontFamily = FontFamily.Monospace)
+            )
+        }
+        is ToolResult.FileSearchResult -> {
+            result.files.forEach { file ->
+                Text(
+                    text = "${file.path}",
+                    style = JewelTheme.defaultTextStyle.copy(fontSize = 11.sp)
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun ToolActionLink(label: String, color: Color, onClick: () -> Unit) {
+    Text(
+        text = label,
+        style = JewelTheme.defaultTextStyle.copy(
+            fontSize = 11.sp,
+            color = color,
+            fontWeight = FontWeight.Medium
+        ),
+        modifier = Modifier
+            .padding(vertical = 4.dp)
+            .clickable(onClick = onClick)
+    )
+}
+
+@Composable
+private fun ToolCallHeader(
+    toolCall: ToolCall,
+    accentColor: Color,
+    expanded: Boolean,
+    canToggle: Boolean,
+    canShowInlineDetails: Boolean,
+    onToggle: () -> Unit,
+    onIdeAction: (() -> Unit)?,
+    copyText: String,
+    onCopy: () -> Unit
+) {
+    val interactionSource = remember { MutableInteractionSource() }
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(4.dp))
+            .clickable(
+                enabled = canToggle || onIdeAction != null,
+                interactionSource = interactionSource,
+                indication = null,
+                onClick = onToggle
+            ),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        ToolTypeBadge(label = getToolIcon(toolCall), accentColor = accentColor)
+
+        Column(
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(2.dp)
+        ) {
+            Text(
+                text = getInlineToolDisplay(toolCall),
+                style = JewelTheme.defaultTextStyle.copy(
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = JewelTheme.globalColors.text.normal
+                ),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+
+            toolCall.displayName.takeIf { it.isNotBlank() }?.let { name ->
+                if (!name.equals(toolCall.name, ignoreCase = true)) {
+                    Text(
+                        text = name,
+                        style = JewelTheme.defaultTextStyle.copy(
+                            fontSize = 10.sp,
+                            color = JewelTheme.globalColors.text.normal.copy(alpha = 0.65f)
+                        ),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+        }
+
+        StatusBadge(toolCall.status)
+
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+            if (copyText.isNotBlank()) {
+                HeaderActionButton(label = "Copy", accentColor = accentColor, onClick = onCopy)
+            }
+            onIdeAction?.let {
+                HeaderActionButton(label = "IDE", accentColor = accentColor, onClick = it)
+            }
+            if (canToggle) {
+                Text(
+                    text = if (expanded) "▾" else "▸",
+                    style = JewelTheme.defaultTextStyle.copy(
+                        fontSize = 12.sp,
+                        color = JewelTheme.globalColors.text.normal.copy(alpha = 0.7f)
+                    )
+                )
+            } else if (!canShowInlineDetails) {
+                Text(
+                    text = "↗",
+                    style = JewelTheme.defaultTextStyle.copy(
+                        fontSize = 12.sp,
+                        color = JewelTheme.globalColors.text.normal.copy(alpha = 0.6f)
+                    )
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun ToolTypeBadge(label: String, accentColor: Color) {
+    Text(
+        text = label,
+        style = JewelTheme.defaultTextStyle.copy(
+            fontSize = 11.sp,
+            fontWeight = FontWeight.Bold,
+            color = accentColor
+        ),
+        modifier = Modifier
+            .clip(RoundedCornerShape(4.dp))
+            .background(accentColor.copy(alpha = 0.18f))
+            .padding(horizontal = 6.dp, vertical = 2.dp)
+    )
+}
+
+@Composable
+private fun StatusBadge(status: ToolCallStatus) {
+    val (label, color) = when (status) {
+        ToolCallStatus.PENDING -> "待" to Color(0xFF8E8E93)
+        ToolCallStatus.RUNNING, ToolCallStatus.WAITING_RESULT -> "执行" to Color(0xFF0A84FF)
+        ToolCallStatus.SUCCESS -> "成功" to Color(0xFF30D158)
+        ToolCallStatus.FAILED -> "失败" to Color(0xFFFF453A)
+        ToolCallStatus.CANCELLED -> "取消" to Color(0xFFFF9F0A)
+    }
+    Text(
+        text = label,
+        style = JewelTheme.defaultTextStyle.copy(
+            fontSize = 10.sp,
+            fontWeight = FontWeight.SemiBold,
+            color = color
+        ),
+        modifier = Modifier
+            .clip(RoundedCornerShape(999.dp))
+            .background(color.copy(alpha = 0.18f))
+            .padding(horizontal = 6.dp, vertical = 2.dp)
+    )
+}
+
+@Composable
+private fun HeaderActionButton(label: String, accentColor: Color, onClick: () -> Unit) {
+    Text(
+        text = label,
+        style = JewelTheme.defaultTextStyle.copy(
+            fontSize = 11.sp,
+            color = accentColor,
+            fontWeight = FontWeight.Medium
+        ),
+        modifier = Modifier
+            .clip(RoundedCornerShape(4.dp))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 6.dp, vertical = 2.dp)
+    )
+}
+
+private fun gatherCopyText(toolCall: ToolCall): String {
+    extractTodoItemsForCopy(toolCall)?.let { todoItems ->
+        if (todoItems.isNotEmpty()) {
+            val completed = todoItems.count { it.status.equals("completed", ignoreCase = true) }
+            return buildString {
+                appendLine("TodoWrite (${todoItems.size} tasks)")
+                appendLine("$completed/${todoItems.size} completed")
+                todoItems.forEachIndexed { index, item ->
+                    append(index + 1)
+                    append(". ")
+                    append(item.content)
+                    append(" [")
+                    append(
+                        when (item.status.lowercase()) {
+                            "completed" -> "completed"
+                            "in_progress" -> "in_progress"
+                            "pending" -> "pending"
+                            else -> item.status
+                        }
+                    )
+                    append("]")
+                    item.activeForm?.takeIf { it.isNotBlank() && !it.equals(item.content, ignoreCase = true) }?.let { detail ->
+                        append(" — ")
+                        append(detail)
+                    }
+                    appendLine()
+                }
+            }.trimEnd()
+        }
+    }
+
+    val entries = toolCall.resultEntries
+    if (entries.isNotEmpty()) {
+        return entries.joinToString(separator = "\n\n") { entry ->
+            val header = if (entry.isError) "[Error]" else "[Result]"
+            val body = formatRawContent(entry.rawContent)
+            "$header\n$body"
+        }
+    }
+
+    val result = toolCall.result ?: return ""
+    return when (result) {
+        is ToolResult.Success -> result.output
+        is ToolResult.Failure -> result.error
+        is ToolResult.FileReadResult -> result.content
+        is ToolResult.FileEditResult -> "旧内容:\n${result.oldContent}\n\n新内容:\n${result.newContent}"
+        is ToolResult.CommandResult -> result.output
+        is ToolResult.FileSearchResult -> result.files.joinToString("\n") { it.path }
+    }
+}
+
+private data class TodoCopyItem(
+    val content: String,
+    val status: String,
+    val activeForm: String?
+)
+
+private fun extractTodoItemsForCopy(toolCall: ToolCall): List<TodoCopyItem>? {
+    when (val specific = toolCall.specificTool) {
+        is TodoWriteToolUse -> {
+            return specific.todos.map {
+                TodoCopyItem(
+                    content = it.content,
+                    status = it.status,
+                    activeForm = it.activeForm
+                )
+            }
+        }
+        else -> Unit
+    }
+
+    when (val data = toolCall.displayData) {
+        is ToolDisplayData.TodoBoard -> {
+            return data.todos.map {
+                TodoCopyItem(
+                    content = it.content,
+                    status = it.status,
+                    activeForm = it.activeForm
+                )
+            }
+        }
+        else -> Unit
+    }
+
+    val todosParam = toolCall.parameters["todos"] ?: return null
+    return when (todosParam) {
+        is List<*> -> todosParam.mapNotNull { item ->
+            when (item) {
+                is Map<*, *> -> TodoCopyItem(
+                    content = item["content"]?.toString() ?: return@mapNotNull null,
+                    status = item["status"]?.toString() ?: "pending",
+                    activeForm = item["activeForm"]?.toString()
+                )
+                is TodoWriteToolUse.TodoItem -> TodoCopyItem(
+                    content = item.content,
+                    status = item.status,
+                    activeForm = item.activeForm
+                )
+                else -> TodoCopyItem(
+                    content = item?.toString() ?: return@mapNotNull null,
+                    status = "pending",
+                    activeForm = null
+                )
+            }
+        }
+        is String -> runCatching {
+            val json = Json { ignoreUnknownKeys = true }
+            json.parseToJsonElement(todosParam).jsonArray.mapNotNull { element ->
+                if (element is JsonObject) {
+                    TodoCopyItem(
+                        content = element["content"]?.jsonPrimitive?.content ?: return@mapNotNull null,
+                        status = element["status"]?.jsonPrimitive?.content ?: "pending",
+                        activeForm = element["activeForm"]?.jsonPrimitive?.content
+                    )
+                } else null
+            }
+        }.getOrNull()
+        else -> null
+    }
+}
+
+private fun formatRawContent(raw: Any?): String = when (raw) {
+    null -> ""
+    is String -> raw
+    is Number, is Boolean -> raw.toString()
+    is JsonElement -> when (raw) {
+        is JsonNull -> ""
+        is JsonPrimitive -> raw.content
+        is JsonArray -> raw.joinToString(separator = "\n") { formatRawContent(it) }
+        is JsonObject -> raw.entries.joinToString(separator = "\n") { "${it.key}: ${formatRawContent(it.value)}" }
+    }
+    is Map<*, *> -> raw.entries.joinToString(separator = "\n") { (key, value) -> "${key}: ${formatRawContent(value)}" }
+    is List<*> -> raw.joinToString(separator = "\n") { formatRawContent(it) }
+    else -> raw.toString()
+}
+
+private fun getToolAccentColor(toolCall: ToolCall): Color {
+    val name = toolCall.name.lowercase()
+    return when {
+        name.contains("read") || name.contains("write") || name.contains("edit") || name.contains("multi") -> Color(0xFF4A90E2)
+        name.contains("bash") || name.contains("shell") || name.contains("command") -> Color(0xFF30D158)
+        name.contains("todo") || name.contains("task") -> Color(0xFFFFA000)
+        name.contains("web") || name.contains("http") -> Color(0xFF26A69A)
+        name.contains("glob") || name.contains("grep") -> Color(0xFF9C27B0)
+        else -> Color(0xFF6E6EFF)
     }
 }
 
@@ -473,10 +814,35 @@ private fun ToolCallDetails(
 
 
 /**
- * 获取工具图标
- * ?? 核心改进：使用instanceof检查具体工具类型
+ * 获取工具图标字符串，用于紧凑视图左侧的短标签
  */
-
+private fun getToolIcon(toolCall: ToolCall): String {
+    return when (val tool = toolCall.specificTool) {
+        is TodoWriteToolUse -> "TODO"
+        is TaskToolUse -> "TASK"
+        is ReadToolUse -> "READ"
+        is WriteToolUse -> "WRITE"
+        is EditToolUse -> "EDIT"
+        is MultiEditToolUse -> "MULTI"
+        is BashToolUse -> "BASH"
+        is BashOutputToolUse -> "OUT"
+        is KillShellToolUse -> "KILL"
+        is ExitPlanModeToolUse -> "PLAN"
+        is GlobToolUse -> "GLOB"
+        is GrepToolUse -> "GREP"
+        is WebFetchToolUse -> "WEB"
+        is WebSearchToolUse -> "SRCH"
+        is ListMcpResourcesToolUse -> "MCP"
+        is ReadMcpResourceToolUse -> "MCP"
+        is McpToolUse -> "MCP"
+        is NotebookEditToolUse -> "NOTE"
+        is UnknownToolUse -> "GEN"
+        else -> {
+            val fallback = toolCall.name.trim().take(4).uppercase()
+            if (fallback.isNotEmpty()) fallback else "TOOL"
+        }
+    }
+}
 
 /**
  * 工具显示信息
@@ -491,16 +857,23 @@ private data class ToolDisplayInfo(
  * ?? 核心改进：使用instanceof检查具体工具类型，避免字符串匹配
  */
 private fun getInlineToolDisplay(toolCall: ToolCall): String {
-    val toolName = toolCall.name
+    toolCall.displayData?.let { data ->
+        return when (data) {
+            is ToolDisplayData.FileRead -> "Read: ${data.filePath.substringAfterLast('/') .substringAfterLast('\\')}"
+            is ToolDisplayData.FileWrite -> "Write: ${data.filePath.substringAfterLast('/') .substringAfterLast('\\')}"
+            is ToolDisplayData.FileEdit -> "Edit: ${data.filePath.substringAfterLast('/') .substringAfterLast('\\')}"
+            is ToolDisplayData.MultiEdit -> "MultiEdit: ${data.filePath.substringAfterLast('/') .substringAfterLast('\\')}"
+            is ToolDisplayData.TodoBoard -> "TodoWrite: ${data.todos.size} tasks"
+            is ToolDisplayData.Command -> "Bash: ${data.command.take(22).let { if (data.command.length > 25) "$it..." else it }}"
+            is ToolDisplayData.FileSearch -> "Search: ${data.pattern}"
+            is ToolDisplayData.WebRequest -> "Web: ${data.url.removePrefix("https://").removePrefix("http://").substringBefore("/")}"
+        }
+    }
 
-    // ?? 关键改进：优先使用具体工具类型的强类型属性
-    val specificTool = toolCall.specificTool
-    if (specificTool != null) {
-        // logD("[CompactToolCallDisplay] ?? 使用instanceof检查: ${specificTool::class.simpleName}")
+    toolCall.specificTool?.let { specificTool ->
         return when (specificTool) {
             is com.claudecodeplus.sdk.types.ReadToolUse -> {
                 val fileName = specificTool.filePath.substringAfterLast('/').substringAfterLast('\\')
-                // logD("[CompactToolCallDisplay] ?? ReadToolUse强类型: filePath=${specificTool.filePath}, fileName=$fileName")
                 "Read: $fileName"
             }
             is com.claudecodeplus.sdk.types.WriteToolUse -> {
@@ -516,16 +889,11 @@ private fun getInlineToolDisplay(toolCall: ToolCall): String {
                 "MultiEdit: $fileName (${specificTool.edits.size} changes)"
             }
             is com.claudecodeplus.sdk.types.BashToolUse -> {
-                val command = if (specificTool.command.length > 25) {
-                    specificTool.command.take(22) + "..."
-                } else {
-                    specificTool.command
-                }
-                "Bash: $command"
+                val command = specificTool.command
+                val compact = if (command.length > 25) command.take(22) + "..." else command
+                "Bash: $compact"
             }
-            is com.claudecodeplus.sdk.types.GlobToolUse -> {
-                "Glob: ${specificTool.pattern}"
-            }
+            is com.claudecodeplus.sdk.types.GlobToolUse -> "Glob: ${specificTool.pattern}"
             is com.claudecodeplus.sdk.types.GrepToolUse -> {
                 val searchTerm = if (specificTool.pattern.length > 20) {
                     specificTool.pattern.take(17) + "..."
@@ -549,47 +917,33 @@ private fun getInlineToolDisplay(toolCall: ToolCall): String {
                 }
                 "WebSearch: $query"
             }
-            is com.claudecodeplus.sdk.types.TodoWriteToolUse -> {
-                "${specificTool.todos.size} tasks"
-            }
+            is com.claudecodeplus.sdk.types.TodoWriteToolUse -> "${specificTool.todos.size} tasks"
             is com.claudecodeplus.sdk.types.TaskToolUse -> {
                 val description = specificTool.description
-                val shortDesc = if (description.length > 20) {
-                    description.take(17) + "..."
-                } else {
-                    description
-                }
+                val shortDesc = if (description.length > 20) description.take(17) + "..." else description
                 "Task: $shortDesc"
             }
             is com.claudecodeplus.sdk.types.NotebookEditToolUse -> {
                 val fileName = specificTool.notebookPath.substringAfterLast('/').substringAfterLast('\\')
                 "NotebookEdit: $fileName"
             }
-            is com.claudecodeplus.sdk.types.McpToolUse -> {
-                "${specificTool.serverName}.${specificTool.functionName}"
-            }
-            else -> {
-    //                 logD("[CompactToolCallDisplay] ?? 未处理的具体工具类型: ${specificTool::class.simpleName}")
-                toolName
-            }
+            is com.claudecodeplus.sdk.types.McpToolUse -> "${specificTool.serverName}.${specificTool.functionName}"
+            else -> toolCall.name
         }
     }
 
-    // ?? 回退逻辑：如果没有具体工具类型，使用原有的字符串匹配方式
+    val toolName = toolCall.name
     val primaryParam = getPrimaryParamValue(toolCall)
 
     return when {
-        // 对于单参数工具，使用冒号格式：ToolName: parameter
         isSingleParamTool(toolName) && primaryParam != null -> {
             when {
-                // 文件路径类工具，只显示文件名/目录名
                 toolName.contains("Read", ignoreCase = true) ||
-                toolName.contains("Write", ignoreCase = true) ||
-                toolName.contains("LS", ignoreCase = true) -> {
+                    toolName.contains("Write", ignoreCase = true) ||
+                    toolName.contains("LS", ignoreCase = true) -> {
                     val fileName = primaryParam.substringAfterLast('/').substringAfterLast('\\')
                     "$toolName: $fileName"
                 }
-                // URL类工具，显示域名
                 toolName.contains("Web", ignoreCase = true) -> {
                     val domain = primaryParam
                         .removePrefix("https://")
@@ -597,45 +951,23 @@ private fun getInlineToolDisplay(toolCall: ToolCall): String {
                         .substringBefore("/")
                     "$toolName: $domain"
                 }
-                // Bash命令，截取命令的前面部分
                 toolName.contains("Bash", ignoreCase = true) -> {
-                    val command = if (primaryParam.length > 25) {
-                        primaryParam.take(22) + "..."
-                    } else {
-                        primaryParam
-                    }
+                    val command = if (primaryParam.length > 25) primaryParam.take(22) + "..." else primaryParam
                     "$toolName: $command"
                 }
-                // Glob工具显示匹配模式
-                toolName.contains("Glob", ignoreCase = true) -> {
-                    "$toolName: $primaryParam"
-                }
-                // Grep/Search工具显示搜索内容
                 toolName.contains("Grep", ignoreCase = true) ||
-                toolName.contains("Search", ignoreCase = true) -> {
-                    val searchTerm = if (primaryParam.length > 20) {
-                        primaryParam.take(17) + "..."
-                    } else {
-                        primaryParam
-                    }
-                    "$toolName: $searchTerm"
+                    toolName.contains("Search", ignoreCase = true) -> {
+                    val term = if (primaryParam.length > 20) primaryParam.take(17) + "..." else primaryParam
+                    "$toolName: $term"
                 }
                 else -> "$toolName: $primaryParam"
             }
         }
-        // 对于多参数工具，显示工具名和主要参数
-        else -> {
-            if (primaryParam != null) {
-                val displayParam = if (primaryParam.length > 25) {
-                    primaryParam.take(22) + "..."
-                } else {
-                    primaryParam
-                }
-                "$toolName: $displayParam"
-            } else {
-                toolName
-            }
+        primaryParam != null -> {
+            val displayParam = if (primaryParam.length > 25) primaryParam.take(22) + "..." else primaryParam
+            "$toolName: $displayParam"
         }
+        else -> toolName
     }
 }
 
@@ -737,11 +1069,12 @@ private fun formatParameters(parameters: Map<String, Any>): String {
     }
 }
 
-private fun formatValue(value: Any): String {
+private fun formatValue(value: Any?): String {
     return when (value) {
         is String -> if (value.length > 80) "\"${value.take(80)}...\"" else "\"$value\""
         is List<*> -> "[${value.size} items]"
         is Map<*, *> -> "{${value.size} entries}"
+        null -> "null"
         else -> value.toString()
     }
 }
@@ -1550,7 +1883,7 @@ private fun shouldLimitToolHeight(toolCall: ToolCall): Boolean {
 /**
  * 格式化 Tooltip 中的参数值显示
  */
-private fun formatTooltipValue(value: Any): String {
+private fun formatTooltipValue(value: Any?): String {
     return when (value) {
         is String -> {
             when {
@@ -1560,6 +1893,7 @@ private fun formatTooltipValue(value: Any): String {
         }
         is List<*> -> "[${value.size} items]"
         is Map<*, *> -> "{${value.size} entries}"
+        null -> "null"
         else -> value.toString()
     }
 }
@@ -1949,19 +2283,17 @@ private fun formatToolBriefInfo(toolCall: ToolCall): String {
 
 
 
-private fun shouldShowToolDetails(toolCall: ToolCall): Boolean {
-    val specificTool = toolCall.specificTool
-    return when (specificTool) {
-        is com.claudecodeplus.sdk.types.ReadToolUse,
-        is com.claudecodeplus.sdk.types.WriteToolUse,
-        is com.claudecodeplus.sdk.types.EditToolUse,
-        is com.claudecodeplus.sdk.types.MultiEditToolUse -> false
-        is com.claudecodeplus.sdk.types.TodoWriteToolUse,
-        is com.claudecodeplus.sdk.types.TaskToolUse -> true
-        else -> toolCall.status == ToolCallStatus.RUNNING ||
-            toolCall.status == ToolCallStatus.PENDING ||
-            toolCall.result != null
+private fun shouldShowToolDetails(toolCall: ToolCall, hasIdeIntegration: Boolean = false): Boolean {
+    if (toolCall.status == ToolCallStatus.FAILED) {
+        return true
     }
+    if (hasIdeIntegration && (toolCall.name.equals("Write", ignoreCase = true) ||
+            toolCall.name.equals("Edit", ignoreCase = true) ||
+            toolCall.name.equals("MultiEdit", ignoreCase = true))) {
+        return false
+    }
+    if (toolCall.displayData != null) return true
+    if (toolCall.resultEntries.isNotEmpty()) return true
+    if (toolCall.result != null) return true
+    return toolCall.status != ToolCallStatus.PENDING
 }
-
-

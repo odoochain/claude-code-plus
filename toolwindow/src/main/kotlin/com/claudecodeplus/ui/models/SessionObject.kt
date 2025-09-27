@@ -6,6 +6,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.TextRange
 import com.claudecodeplus.session.models.SessionInfo
@@ -22,9 +23,13 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
-import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.contentOrNull
 import java.io.File
 
 /**
@@ -111,6 +116,17 @@ class SessionObject(
      * 是否正在生成响应
      */
     var isGenerating by mutableStateOf(false)
+
+    /**
+     * 是否正在执行无需等待模型回复的快捷命令（例如 /model）
+     */
+    var isCommandRunning by mutableStateOf(false)
+
+    val canSend: Boolean
+        get() = !isGenerating && !isCommandRunning
+
+    val isBusy: Boolean
+        get() = isGenerating || isCommandRunning
     
     /**
      * 后台服务引用（可选）
@@ -133,8 +149,9 @@ class SessionObject(
     var currentStreamJob by mutableStateOf<Job?>(null)
     
     /**
-     * 正在执行的工具调用状态
+     * 正在等待结果的工具调用
      */
+    private val pendingToolCalls = mutableStateMapOf<String, ToolCall>()
     val runningToolCalls = mutableStateListOf<ToolCall>()
     
     /**
@@ -198,6 +215,23 @@ class SessionObject(
      * 选择的权限模式
      */
     var selectedPermissionMode by mutableStateOf(initialPermissionMode ?: DefaultSessionConfig.defaultPermissionMode)
+
+    fun applyModelFromCli(cliModel: String) {
+        AiModel.fromCliName(cliModel)?.let { model ->
+            if (selectedModel != model) {
+                selectedModel = model
+            }
+        }
+    }
+
+    fun applyPermissionModeFromCli(cliMode: String) {
+        PermissionMode.fromCliName(cliMode)?.let { mode ->
+            if (selectedPermissionMode != mode) {
+                selectedPermissionMode = mode
+            }
+        }
+    }
+
     
     /**
      * 是否跳过权限确认
@@ -325,6 +359,10 @@ class SessionObject(
      */
     fun addMessage(message: EnhancedMessage) {
         try {
+            if (message.content.isBlank() && message.pieces.isEmpty()) {
+                logD("[SessionObject] ⏭️ 忽略空白消息: id=${message.id}, role=${message.role}")
+                return
+            }
             logD("[SessionObject] 🔍 addMessage 被调用:")
     //             logD("  - message.role: ${message.role}")
     //             logD("  - message.content: '${message.content.take(50)}${if (message.content.length > 50) "..." else ""}'")
@@ -480,7 +518,9 @@ class SessionObject(
         isGenerating = false
         currentTaskDescription = null
         taskStartTime = null
-        runningToolCalls.clear()
+        pendingToolCalls.clear()
+        refreshRunningToolCalls()
+        refreshRunningToolCalls()
     }
     
     /**
@@ -505,7 +545,8 @@ class SessionObject(
         isGenerating = false
         currentTaskDescription = null
         taskStartTime = null
-        runningToolCalls.clear()
+        pendingToolCalls.clear()
+        refreshRunningToolCalls()
     }
     
     // ========== 工具调用状态管理 ==========
@@ -514,99 +555,120 @@ class SessionObject(
      * 添加正在执行的工具调用
      */
     fun addRunningToolCall(toolCall: ToolCall) {
-        runningToolCalls.add(toolCall)
+        pendingToolCalls[toolCall.id] = toolCall
+        refreshRunningToolCalls()
     }
-    
+
     /**
      * 移除已完成的工具调用
      */
     fun removeRunningToolCall(toolCallId: String) {
-        runningToolCalls.removeAll { it.id == toolCallId }
+        pendingToolCalls.remove(toolCallId)
+        refreshRunningToolCalls()
     }
     
     /**
      * 更新工具调用状态
      */
-    fun updateToolCallStatus(toolCallId: String, status: ToolCallStatus, result: ToolResult? = null) {
+    fun updateToolCallStatus(
+        toolCallId: String,
+        status: ToolCallStatus,
+        result: ToolResult? = null,
+        resultEntry: ToolResultEntry? = null,
+        resultMessageId: String? = null
+    ) {
         logD("[SessionObject] 🔧 更新工具调用状态: $toolCallId -> $status")
 
-        // 1. 更新runningToolCalls中的工具调用
-        runningToolCalls.find { it.id == toolCallId }?.let { toolCall ->
-            val updatedToolCall = toolCall.copy(
-                status = status,
-                result = result,
-                endTime = if (status in listOf(ToolCallStatus.SUCCESS, ToolCallStatus.FAILED))
-                    System.currentTimeMillis() else null
-            )
+        val existing = pendingToolCalls[toolCallId] ?: findToolCallById(toolCallId)
+        if (existing == null) {
+            return
+        }
 
-            val index = runningToolCalls.indexOf(toolCall)
-            if (index >= 0) {
-                runningToolCalls[index] = updatedToolCall
+        val mergedEntries = when {
+            resultEntry == null -> existing.resultEntries
+            existing.resultEntries.any { it.toolUseId == resultEntry.toolUseId && it.receivedAt == resultEntry.receivedAt } -> existing.resultEntries
+            else -> existing.resultEntries + resultEntry
+        }
+
+        val updatedToolCall = existing.copy(
+            status = status,
+            result = result ?: existing.result,
+            resultEntries = mergedEntries,
+            endTime = if (status in listOf(ToolCallStatus.SUCCESS, ToolCallStatus.FAILED, ToolCallStatus.CANCELLED)) {
+                System.currentTimeMillis()
+            } else {
+                existing.endTime
             }
+        )
 
-    //             logD("[SessionObject] ✅ 已更新runningToolCalls中的工具调用: $toolCallId")
-        }
+        pendingToolCalls[toolCallId] = updatedToolCall
+        refreshRunningToolCalls()
 
-        // 2. 🎯 关键修复：更新消息历史中的工具调用
-        val messageIndex = messages.indexOfLast { message ->
-            message.toolCalls.any { it.id == toolCallId }
-        }
-
-        if (messageIndex >= 0) {
-            val message = messages[messageIndex]
-            val updatedToolCalls = message.toolCalls.map { toolCall ->
-                if (toolCall.id == toolCallId) {
-                    toolCall.copy(
-                        status = status,
-                        result = result,
-                        endTime = if (status in listOf(ToolCallStatus.SUCCESS, ToolCallStatus.FAILED))
-                            System.currentTimeMillis() else null
-                    )
-                } else {
-                    toolCall
+        val updatedMessages = messages.map { message ->
+            var changed = false
+            val newPieces = message.pieces.map { piece ->
+                when (piece) {
+                    is MessagePiece.ToolCallPiece ->
+                        if (piece.toolCall.id == toolCallId) {
+                            changed = true
+                            piece.copy(toolCall = updatedToolCall)
+                        } else {
+                            piece
+                        }
+                    else -> piece
                 }
             }
-
-            val updatedMessage = message.copy(toolCalls = updatedToolCalls)
-            val updatedMessages = messages.toMutableList()
-            updatedMessages[messageIndex] = updatedMessage
-
-            // 3. 更新消息列表，触发UI重新渲染
-            messages = updatedMessages
-            logD("[SessionObject] 🔄 已更新消息历史中的工具调用，触发UI刷新")
-        } else {
-    //             logD("[SessionObject] ⚠️ 未找到包含工具调用ID $toolCallId 的消息")
+            if (changed) message.copy(pieces = newPieces) else message
         }
+        messages = updatedMessages
 
-        // 4. 如果完成，从运行列表中移除（TodoWrite除外，需要保持可见以显示任务看板）
-        if (status in listOf(ToolCallStatus.SUCCESS, ToolCallStatus.FAILED)) {
-            // 查找工具调用的名称
-            val toolCall = messages.flatMap { msg ->
-                msg.toolCalls.filter { it.id == toolCallId }
-            }.firstOrNull()
-
-            // TodoWrite工具不从运行列表中移除，保持在UI中可见
+        if (status in listOf(ToolCallStatus.SUCCESS, ToolCallStatus.FAILED, ToolCallStatus.CANCELLED)) {
+            val toolCall = updatedMessages.flatMap { it.toolCalls }
+                .firstOrNull { it.id == toolCallId }
             if (toolCall?.name != "TodoWrite") {
-                removeRunningToolCall(toolCallId)
-                logD("[SessionObject] 🏁 工具调用已完成，从运行列表中移除: $toolCallId")
+                pendingToolCalls.remove(toolCallId)
+                logD("[SessionObject] 🏁 工具调用已完成，从等待列表中移除: $toolCallId")
             } else {
-                logD("[SessionObject] 📝 TodoWrite工具调用完成，但保持可见以显示任务看板: $toolCallId")
+                logD("[SessionObject] 📝 TodoWrite工具调用完成，但保持可见: $toolCallId")
             }
         }
     }
+
     
     /**
      * 获取正在执行的工具调用数量
      */
     val runningToolCallsCount: Int
-        get() = runningToolCalls.size
+        get() = pendingToolCalls.size
     
     /**
      * 检查是否有工具正在执行
      */
     val hasRunningToolCalls: Boolean
-        get() = runningToolCalls.isNotEmpty()
-    
+        get() = pendingToolCalls.isNotEmpty()
+
+    private fun refreshRunningToolCalls() {
+        runningToolCalls.clear()
+        runningToolCalls.addAll(pendingToolCalls.values.sortedBy { it.startTime })
+    }
+
+    /**
+     * 根据工具调用ID查找工具调用
+     * 优先返回仍在等待中的调用，其次在历史消息中查找
+     */
+    fun findToolCallById(toolCallId: String): ToolCall? {
+        pendingToolCalls[toolCallId]?.let { return it }
+
+        messages.asReversed().forEach { message ->
+            message.pieces.asReversed().forEach { piece ->
+                if (piece is MessagePiece.ToolCallPiece && piece.toolCall.id == toolCallId) {
+                    return piece.toolCall
+                }
+            }
+        }
+        return null
+    }
+
     // ========== CLI 子进程管理 ==========
     
     /**
@@ -672,9 +734,22 @@ class SessionObject(
         if (!jsonLine.trim().startsWith("{")) {
     //             logD("[SessionObject] 收到非JSON输出，直接添加到最后一条助手消息: $jsonLine")
             updateLastAssistantMessage { existing ->
+                val appended = jsonLine + "\n"
+                val now = System.currentTimeMillis()
+                val updatedPieces = existing.pieces.toMutableList()
+                if (updatedPieces.isNotEmpty() && updatedPieces.last() is MessagePiece.Text) {
+                    val lastText = updatedPieces.last() as MessagePiece.Text
+                    updatedPieces[updatedPieces.lastIndex] = lastText.copy(
+                        text = lastText.text + appended,
+                        timestamp = now
+                    )
+                } else {
+                    updatedPieces.add(MessagePiece.Text(appended, now))
+                }
                 existing.copy(
-                    content = existing.content + jsonLine + "\n",
-                    timestamp = System.currentTimeMillis()
+                    content = existing.content + appended,
+                    pieces = updatedPieces,
+                    timestamp = now
                 )
             }
             return
@@ -784,26 +859,28 @@ class SessionObject(
                             
                             // 更新最后一条助手消息中对应的工具调用
                             updateLastAssistantMessage { existing ->
-                                val updatedToolCalls = existing.toolCalls.map { toolCall ->
-                                    if (toolCall.id == toolUseId) {
-                                        val result = if (isError) {
-                                            ToolResult.Failure(resultContent)
-                                        } else {
-                                            ToolResult.Success(resultContent)
-                                        }
-                                        toolCall.copy(
-                                            status = if (isError) ToolCallStatus.FAILED else ToolCallStatus.SUCCESS,
-                                            result = result,
-                                            endTime = System.currentTimeMillis()
-                                        )
-                                    } else {
-                                        toolCall
-                                    }
-                                }
-                                existing.copy(
-                                    toolCalls = updatedToolCalls,
-                                    timestamp = System.currentTimeMillis()
+                                val entry = ToolResultEntry(
+                                    toolUseId = toolUseId,
+                                    rawContent = JsonPrimitive(resultContent),
+                                    isError = isError,
+                                    receivedAt = System.currentTimeMillis()
                                 )
+                                existing.withUpdatedToolCall(
+                                    toolCallId = toolUseId,
+                                    resultEntry = entry
+                                ) { toolCall ->
+                                    val result = if (isError) {
+                                        ToolResult.Failure(resultContent)
+                                    } else {
+                                        ToolResult.Success(resultContent)
+                                    }
+                                    toolCall.copy(
+                                        status = if (isError) ToolCallStatus.FAILED else ToolCallStatus.SUCCESS,
+                                        result = result,
+                                        resultEntries = toolCall.resultEntries + entry,
+                                        endTime = entry.receivedAt
+                                    )
+                                }
                             }
                         }
                     }
@@ -1064,27 +1141,42 @@ class SessionObject(
                                 when (value) {
                                     is kotlinx.serialization.json.JsonPrimitive -> value.content
                                     is kotlinx.serialization.json.JsonArray -> {
-                                        // 对于数组，转换为 List
                                         value.map { element ->
                                             when (element) {
                                                 is kotlinx.serialization.json.JsonPrimitive -> element.content
-                                                is kotlinx.serialization.json.JsonObject -> {
-                                                    // 对于对象，转换为 Map
-                                                    element.mapValues { (_, v) ->
-                                                        if (v is kotlinx.serialization.json.JsonPrimitive) v.content else v.toString()
+                                                is kotlinx.serialization.json.JsonObject -> element.mapValues { (_, v) ->
+                                                    when (v) {
+                                                        is kotlinx.serialization.json.JsonPrimitive -> v.content
+                                                        is kotlinx.serialization.json.JsonNull -> null
+                                                        is kotlinx.serialization.json.JsonArray -> v.map { it.toString() }
+                                                        else -> v.toString()
                                                     }
                                                 }
-                                                else -> element.toString()
+                                                is kotlinx.serialization.json.JsonArray -> element.map { it.toString() }
+                                                is kotlinx.serialization.json.JsonNull -> null
                                             }
                                         }
                                     }
                                     is kotlinx.serialization.json.JsonObject -> {
-                                        // 对于对象，转换为 Map
                                         value.mapValues { (_, v) ->
-                                            if (v is kotlinx.serialization.json.JsonPrimitive) v.content else v.toString()
+                                            when (v) {
+                                                is kotlinx.serialization.json.JsonPrimitive -> v.content
+                                                is kotlinx.serialization.json.JsonNull -> null
+                                                is kotlinx.serialization.json.JsonArray -> v.map { it.toString() }
+                                                is kotlinx.serialization.json.JsonObject -> v.mapValues { (key, nested) ->
+                                                    when (nested) {
+                                                        is kotlinx.serialization.json.JsonPrimitive -> nested.content
+                                                        is kotlinx.serialization.json.JsonNull -> null
+                                                        is kotlinx.serialization.json.JsonArray -> nested.map { it.toString() }
+                                                        is kotlinx.serialization.json.JsonObject -> nested.mapValues { (innerKey, innerValue) ->
+                                                            innerValue.toString()
+                                                        }
+                                                    }
+                                                }
+                                            }
                                         }
                                     }
-                                    else -> value.toString()
+                                    is kotlinx.serialization.json.JsonNull -> null
                                 }
                             } ?: emptyMap()
                             
@@ -1124,12 +1216,21 @@ class SessionObject(
                     
     //                     logD("[SessionObject] 助手消息解析结果: content='${textContent.take(50)}', toolCalls=${toolCalls.size}, tokenUsage=$tokenUsage")
                     
-                    EnhancedMessage(
+                    val timestamp = System.currentTimeMillis()
+                    val messagePieces = buildList {
+                        if (textContent.isNotBlank()) {
+                            add(MessagePiece.Text(textContent, timestamp))
+                        }
+                        toolCalls.forEach { toolCall ->
+                            add(MessagePiece.ToolCallPiece(toolCall))
+                        }
+                    }
+
+                    EnhancedMessage.Assistant(
                         id = java.util.UUID.randomUUID().toString(),
-                        role = MessageRole.ASSISTANT,
                         content = textContent,
-                        timestamp = System.currentTimeMillis(),
-                        toolCalls = toolCalls,
+                        timestamp = timestamp,
+                        pieces = messagePieces,
                         tokenUsage = tokenUsage,
                         isStreaming = false
                     )
@@ -1150,12 +1251,18 @@ class SessionObject(
                     
     //                     logD("[SessionObject] 用户消息解析结果: content='${textContent.take(50)}'")
                     
-                    EnhancedMessage(
+                    val timestamp = System.currentTimeMillis()
+                    val messagePieces = if (textContent.isNotBlank()) {
+                        listOf(MessagePiece.Text(textContent, timestamp))
+                    } else {
+                        emptyList()
+                    }
+
+                    EnhancedMessage.User(
                         id = java.util.UUID.randomUUID().toString(),
-                        role = MessageRole.USER,
                         content = textContent,
-                        timestamp = System.currentTimeMillis(),
-                        toolCalls = emptyList(),
+                        timestamp = timestamp,
+                        pieces = messagePieces,
                         tokenUsage = null,
                         isStreaming = false
                     )
@@ -1185,33 +1292,37 @@ class SessionObject(
         
         if (messageIndex >= 0) {
             val message = messages[messageIndex]
-            val updatedToolCalls = message.toolCalls.map { toolCall ->
-                if (toolCall.id == toolUseId) {
-                    val result = if (isError) {
-                        ToolResult.Failure(resultContent)
-                    } else {
-                        ToolResult.Success(resultContent)
-                    }
-                    toolCall.copy(
-                        status = if (isError) ToolCallStatus.FAILED else ToolCallStatus.SUCCESS,
-                        result = result,
-                        endTime = System.currentTimeMillis()
-                    )
-                } else {
-                    toolCall
-                }
-            }
-            
-            val updatedMessage = message.copy(
-                toolCalls = updatedToolCalls,
-                timestamp = System.currentTimeMillis()
+            val now = System.currentTimeMillis()
+            val entry = ToolResultEntry(
+                toolUseId = toolUseId,
+                rawContent = JsonPrimitive(resultContent),
+                isError = isError,
+                receivedAt = now
             )
-            
-            // 更新消息列表
-            val updatedMessages = messages.toMutableList().apply {
-                this[messageIndex] = updatedMessage
+
+            val updatedMessage = message.withUpdatedToolCall(
+                toolCallId = toolUseId,
+                resultEntry = entry
+            ) { toolCall ->
+                val result = if (isError) {
+                    ToolResult.Failure(resultContent)
+                } else {
+                    ToolResult.Success(resultContent)
+                }
+                toolCall.copy(
+                    status = if (isError) ToolCallStatus.FAILED else ToolCallStatus.SUCCESS,
+                    result = result,
+                    resultEntries = toolCall.resultEntries + entry,
+                    endTime = now
+                )
             }
-            updateMessagesList(updatedMessages)
+
+            if (updatedMessage !== message) {
+                val updatedMessages = messages.toMutableList().apply {
+                    this[messageIndex] = updatedMessage
+                }
+                updateMessagesList(updatedMessages)
+            }
             
     //             logD("[SessionObject] ✅ 已更新工具调用结果: toolId=$toolUseId, isError=$isError")
         } else {
@@ -1224,6 +1335,36 @@ class SessionObject(
      * 如果没有助手消息，创建一个新的
      * 增强健壮性：添加错误处理和日志
      */
+    private fun EnhancedMessage.withUpdatedToolCall(
+        toolCallId: String,
+        resultEntry: ToolResultEntry? = null,
+        transform: (ToolCall) -> ToolCall
+    ): EnhancedMessage {
+        var changed = false
+        val now = System.currentTimeMillis()
+        val updatedPieces = buildList {
+            pieces.forEach { piece ->
+                when (piece) {
+                    is MessagePiece.ToolCallPiece -> {
+                        if (piece.toolCall.id == toolCallId) {
+                            changed = true
+                            add(piece.copy(toolCall = transform(piece.toolCall)))
+                        } else {
+                            add(piece)
+                        }
+                    }
+                    else -> add(piece)
+                }
+            }
+        }
+
+        return if (changed || resultEntry != null) {
+            copy(pieces = updatedPieces, timestamp = now)
+        } else {
+            this
+        }
+    }
+
     private fun updateLastAssistantMessage(updater: (EnhancedMessage) -> EnhancedMessage) {
         try {
             val lastAssistantIndex = messages.indexOfLast { it.role == MessageRole.ASSISTANT }
@@ -1238,9 +1379,8 @@ class SessionObject(
     //                 logD("[SessionObject] ✅ 已更新最后一条助手消息: ${updatedMessage.content.take(50)}...")
             } else {
                 // 创建新的助手消息
-                val newAssistantMessage = EnhancedMessage(
+                val newAssistantMessage = EnhancedMessage.Assistant(
                     id = java.util.UUID.randomUUID().toString(),
-                    role = MessageRole.ASSISTANT,
                     content = "",
                     timestamp = System.currentTimeMillis(),
                     model = selectedModel,
@@ -1266,42 +1406,50 @@ class SessionObject(
     ): com.claudecodeplus.sdk.types.QueryResult {
     //         logD("[SessionObject] sendMessage 被调用: markdownText='$markdownText', isGenerating=$isGenerating")
 
-        if (isGenerating) {
+        if (isGenerating || isCommandRunning) {
     //             logD("[SessionObject] 会话正在生成中，添加到队列")
             addToQueue(markdownText)
             inputResetTrigger = System.currentTimeMillis()
             throw IllegalStateException("会话正在生成中，已添加到队列")
         }
 
-        // 设置生成状态（用户消息已在ChatViewNew中添加）
-    //         logD("[SessionObject] 设置生成状态")
-        isGenerating = true
-        currentTaskDescription = "发送消息: ${markdownText.take(50)}..."
+        val trimmedInput = markdownText.trim()
+        val isModelCommand = trimmedInput.startsWith("/model", ignoreCase = true)
+
+        // 设置执行状态（用户消息已在 UI 层添加）
+        currentTaskDescription = if (isModelCommand) "切换模型" else "发送消息: ${markdownText.take(50)}..."
         taskStartTime = System.currentTimeMillis()
 
-        // 添加助手消息占位符
-    //         logD("[SessionObject] 添加助手消息占位符")
-        val assistantMessage = EnhancedMessage(
-            id = java.util.UUID.randomUUID().toString(),
-            role = MessageRole.ASSISTANT,
-            content = "",
-            timestamp = System.currentTimeMillis(),
-            model = selectedModel,
-            isStreaming = true
-        )
-        addMessage(assistantMessage)
+        if (isModelCommand) {
+            isCommandRunning = true
+        } else {
+            isGenerating = true
+            // 添加助手消息占位符
+        //         logD("[SessionObject] 添加助手消息占位符")
+            val assistantMessage = EnhancedMessage.Assistant(
+                id = java.util.UUID.randomUUID().toString(),
+                content = "",
+                timestamp = System.currentTimeMillis(),
+                model = selectedModel,
+                isStreaming = true
+            )
+            addMessage(assistantMessage)
+        }
 
         return kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
             try {
                 // 构建包含上下文文件内容的完整消息
                 val projectCwd = getProjectCwd() ?: workingDirectory
-                val fullPrompt = ContextProcessor.buildPromptWithContextFiles(contexts, projectCwd, markdownText)
+                val fullPrompt = if (isModelCommand) {
+                    markdownText
+                } else {
+                    ContextProcessor.buildPromptWithContextFiles(contexts, projectCwd, markdownText)
+                }
     //                 logD("[SessionObject] 构建完整提示词，原始长度: ${markdownText.length}, 完整长度: ${fullPrompt.length}")
 
                 // 创建用户消息
-                val userMessage = EnhancedMessage(
+                val userMessage = EnhancedMessage.User(
                     id = java.util.UUID.randomUUID().toString(),
-                    role = MessageRole.USER,
                     content = fullPrompt,
                     timestamp = System.currentTimeMillis()
                 )
@@ -1333,8 +1481,10 @@ class SessionObject(
                     markSessionStarted()
                 }
 
-                // 清空上下文
-                clearContexts()
+                if (!isModelCommand) {
+                    // 清空上下文
+                    clearContexts()
+                }
 
                 // 返回成功结果
                 com.claudecodeplus.sdk.types.QueryResult(
@@ -1349,7 +1499,9 @@ class SessionObject(
                 // CancellationException 需要重新抛出，这是协程的约定
                 // 但在抛出前我们可以做一些清理工作
                 isGenerating = false
+                isCommandRunning = false
                 currentTaskDescription = ""
+                taskStartTime = null
 
                 // 重新抛出以保持协程语义正确
                 throw e
@@ -1360,8 +1512,10 @@ class SessionObject(
 
                 // 异常时重置状态
                 isGenerating = false
+                isCommandRunning = false
                 errorMessage = e.message
                 currentTaskDescription = ""
+                taskStartTime = null
 
                 // 返回失败的 QueryResult
                 com.claudecodeplus.sdk.types.QueryResult(
@@ -1372,6 +1526,11 @@ class SessionObject(
             } finally {
                 // finally 块不处理 result，让正常流程和异常处理各自管理状态
     //                 logD("[SessionObject] sendMessage finally 块执行完成")
+                if (isModelCommand) {
+                    isCommandRunning = false
+                    currentTaskDescription = null
+                    taskStartTime = null
+                }
             }
         }
     }
@@ -1390,8 +1549,14 @@ class SessionObject(
                 }
             }
             MessageRole.SYSTEM -> {
-                // 系统消息用于更新状态，不显示在UI中
-    //                 logD("[SessionObject] 处理系统消息: ${enhancedMessage.content}")
+                (enhancedMessage as? EnhancedMessage.System)?.let { handleSystemUpdate(it) }
+                // 系统消息主要用于状态同步，例如模型/模式切换结果
+                if (enhancedMessage.status == MessageStatus.COMPLETE) {
+                    isGenerating = false
+                    runCatching {
+                        updateLastMessage { msg -> msg.copy(isStreaming = false) }
+                    }
+                }
             }
             MessageRole.ERROR -> {
                 // 错误消息
@@ -1399,8 +1564,8 @@ class SessionObject(
                 errorMessage = enhancedMessage.content
                 addMessage(enhancedMessage)
             }
-            else -> {
-                // 其他类型的消息直接添加
+            MessageRole.USER -> {
+                // 用户消息直接记录
                 addMessage(enhancedMessage)
             }
         }
@@ -1410,6 +1575,14 @@ class SessionObject(
             isGenerating = false
             updateLastMessage { msg -> msg.copy(isStreaming = false) }
         }
+    }
+
+    private fun handleSystemUpdate(systemMessage: EnhancedMessage.System) {
+        val payload = systemMessage.rawData as? JsonObject ?: return
+        payload["model"]?.jsonPrimitive?.contentOrNull?.let { applyModelFromCli(it) }
+        payload["permissionMode"]?.jsonPrimitive?.contentOrNull
+            ?: payload["permission_mode"]?.jsonPrimitive?.contentOrNull
+            ?.let { applyPermissionModeFromCli(it) }
     }
 
     /**
@@ -1521,7 +1694,7 @@ class SessionObject(
         isLoadingSession = false
         isFirstMessage = true  // 重置为首次消息状态
         messageLoadingState = MessageLoadingState.IDLE
-        runningToolCalls.clear()
+        pendingToolCalls.clear()
         currentTaskDescription = null
         taskStartTime = null
         scrollPosition = 0f
@@ -1832,32 +2005,35 @@ class SessionObject(
         
         if (messageIndex != -1) {
             val message = messages[messageIndex]
-            val updatedToolCalls = message.toolCalls.map { toolCall ->
-                if (toolCall.id == toolId) {
+            val now = System.currentTimeMillis()
+            var updated = false
+            val updatedPieces = message.pieces.map { piece ->
+                if (piece is MessagePiece.ToolCallPiece && piece.toolCall.id == toolId) {
                     val newStatus = when (result) {
                         is com.claudecodeplus.ui.models.ToolResult.Success -> com.claudecodeplus.ui.models.ToolCallStatus.SUCCESS
                         is com.claudecodeplus.ui.models.ToolResult.Failure -> com.claudecodeplus.ui.models.ToolCallStatus.FAILED
                         else -> com.claudecodeplus.ui.models.ToolCallStatus.SUCCESS
                     }
-                    
-    //                     logD("[SessionObject] ✅ 更新工具调用: ${toolCall.name} -> $newStatus")
-                    toolCall.copy(
-                        status = newStatus,
-                        result = result,
-                        endTime = System.currentTimeMillis()
+    //                     logD("[SessionObject] ✅ 更新工具调用: ${piece.toolCall.name} -> $newStatus")
+                    updated = true
+                    piece.copy(
+                        toolCall = piece.toolCall.copy(
+                            status = newStatus,
+                            result = result,
+                            endTime = now
+                        )
                     )
                 } else {
-                    toolCall
+                    piece
                 }
             }
-            
-            // 更新消息
-            val updatedMessage = message.copy(toolCalls = updatedToolCalls)
-            val updatedMessages = messages.toMutableList()
-            updatedMessages[messageIndex] = updatedMessage
-            
-            // 更新消息列表并触发UI更新
-            messages = updatedMessages
+
+            if (updated) {
+                val updatedMessage = message.copy(pieces = updatedPieces, timestamp = now)
+                val updatedMessages = messages.toMutableList()
+                updatedMessages[messageIndex] = updatedMessage
+                messages = updatedMessages
+            }
             
             logD("[SessionObject] 🎯 工具调用结果更新完成")
         } else {

@@ -195,14 +195,22 @@ class MessageProcessorImpl : MessageProcessor {
         
     //         logD("助手消息解析完成: 文本长度=${textContent.length}, 工具调用=${toolCalls.size}")
         
-        return EnhancedMessage(
+        val pieces = buildList {
+            if (textContent.isNotBlank()) {
+                add(MessagePiece.Text(textContent))
+            }
+            toolCalls.forEach { toolCall ->
+                add(MessagePiece.ToolCallPiece(toolCall))
+            }
+        }
+
+        return EnhancedMessage.Assistant(
             id = UUID.randomUUID().toString(),
-            role = MessageRole.ASSISTANT,
             content = textContent,
             timestamp = System.currentTimeMillis(),
-            toolCalls = toolCalls,
+            pieces = pieces,
             tokenUsage = tokenUsage,
-            isStreaming = false
+            status = MessageStatus.COMPLETE
         )
     }
     
@@ -223,14 +231,18 @@ class MessageProcessorImpl : MessageProcessor {
         
     //         logD("用户消息解析完成: 文本长度=${textContent.length}")
         
-        return EnhancedMessage(
+        val pieces = if (textContent.isNotBlank()) {
+            listOf(MessagePiece.Text(textContent))
+        } else {
+            emptyList()
+        }
+
+        return EnhancedMessage.User(
             id = UUID.randomUUID().toString(),
-            role = MessageRole.USER,
             content = textContent,
             timestamp = System.currentTimeMillis(),
-            toolCalls = emptyList(),
-            tokenUsage = null,
-            isStreaming = false
+            pieces = pieces,
+            status = MessageStatus.COMPLETE
         )
     }
     
@@ -251,16 +263,17 @@ class MessageProcessorImpl : MessageProcessor {
                 // 将输入参数转换为 Map
                 val parameters = inputObj?.mapValues { (_, value) ->
                     convertJsonElementToAny(value)
-                } ?: emptyMap()
+                } ?: emptyMap<String, Any?>()
                 
                 ToolCall(
                     id = toolId,
                     name = toolName,
+                    toolType = inferUiToolType(toolName),
+                    displayName = toolName,
+                    rawInput = inputObj,
                     parameters = parameters,
-                    status = ToolCallStatus.RUNNING,
-                    result = null,
-                    startTime = System.currentTimeMillis(),
-                    endTime = null
+                    status = ToolCallStatus.WAITING_RESULT,
+                    startTime = System.currentTimeMillis()
                 )
             } else null
         }
@@ -290,12 +303,24 @@ class MessageProcessorImpl : MessageProcessor {
     /**
      * 将JsonElement转换为对应的Kotlin类型
      */
-    private fun convertJsonElementToAny(element: JsonElement): Any {
+    private fun convertJsonElementToAny(element: JsonElement): Any? {
         return when (element) {
+            is JsonNull -> null
             is JsonPrimitive -> element.content
             is JsonArray -> element.map { convertJsonElementToAny(it) }
             is JsonObject -> element.mapValues { (_, v) -> convertJsonElementToAny(v) }
-            else -> element.toString()
+        }
+    }
+
+    private fun inferUiToolType(name: String): ToolType {
+        return when {
+            name.equals("Read", ignoreCase = true) -> ToolType.READ_FILE
+            name.equals("Write", ignoreCase = true) -> ToolType.EDIT_FILE
+            name.equals("Edit", ignoreCase = true) || name.equals("MultiEdit", ignoreCase = true) -> ToolType.EDIT_FILE
+            name.equals("Bash", ignoreCase = true) || name.equals("BashOutput", ignoreCase = true) || name.equals("KillShell", ignoreCase = true) -> ToolType.RUN_COMMAND
+            name.equals("Glob", ignoreCase = true) || name.equals("Grep", ignoreCase = true) -> ToolType.SEARCH_FILES
+            name.equals("WebFetch", ignoreCase = true) || name.equals("WebSearch", ignoreCase = true) -> ToolType.WEB_SEARCH
+            else -> ToolType.OTHER
         }
     }
     
